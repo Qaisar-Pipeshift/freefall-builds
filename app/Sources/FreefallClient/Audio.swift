@@ -155,8 +155,11 @@ public final class MicStreamer: MicrophoneStreaming {
     public private(set) var running = false
     /// Core Audio device to open; nil = the system default input.
     public var deviceID: UInt32?
+    /// Echo cancellation on the input node (live talk, where the speaker plays
+    /// while the microphone stays open). Off for push to talk.
+    let voiceProcessing: Bool
 
-    public init() {}
+    public init(voiceProcessing: Bool = false) { self.voiceProcessing = voiceProcessing }
 
     public static var permission: AVAuthorizationStatus { AVCaptureDevice.authorizationStatus(for: .audio) }
 
@@ -168,6 +171,9 @@ public final class MicStreamer: MicrophoneStreaming {
             _ = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
                                      &id, UInt32(MemoryLayout<UInt32>.size))
         }
+        // Before the formats are read: voice processing changes them. A Mac that
+        // refuses it keeps the plain microphone.
+        if voiceProcessing { try? input.setVoiceProcessingEnabled(true) }
         let fmt = Self.tapFormat(hardware: input.inputFormat(forBus: 0), node: input.outputFormat(forBus: 0))
         converter = PCMConverter(from: fmt)
         input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in self?.handle(buf) }

@@ -426,6 +426,21 @@ final class AppState: ObservableObject {
     @Published var voiceName: String { didSet { defaults.set(voiceName, forKey: "voiceName"); speechChanged() } }
     @Published var voiceRate: Double { didSet { defaults.set(voiceRate, forKey: "voiceRate"); speechChanged() } }
 
+    // Live talk (beta, Settings > Voice): off by default; nothing runs while off.
+    @Published var liveTalkOn: Bool {
+        didSet {
+            defaults.set(liveTalkOn, forKey: "liveTalkOn")
+            if !liveTalkOn { stopLiveTalk(.off) }
+        }
+    }
+    @Published var liveTalkURL: String { didSet { defaults.set(liveTalkURL, forKey: "liveTalkURL") } }
+    @Published var liveTalkActive = false
+    @Published var liveTalkDetail: String?
+    var liveTalk: LiveTalk?
+    var liveTalkVoice: SpeechEngine?
+    /// A request from live talk is running: its end is reported to the server.
+    var liveTalkAwaiting = false
+
     /// The Live model's voice plays only with Speak replies on (opt-in, off by
     /// default) and never in a quiet session.
     var liveVoice: Bool { voiceOn && !quietSessions }
@@ -713,6 +728,8 @@ final class AppState: ObservableObject {
         voiceEngine = SpeechSettings.Engine(rawValue: d.string(forKey: "voiceEngine") ?? "") ?? .system  // cloud is opt-in
         voiceName = d.string(forKey: "voiceName") ?? ""
         voiceRate = d.object(forKey: "voiceRate") as? Double ?? 0.5
+        liveTalkOn = d.bool(forKey: "liveTalkOn")  // off unless turned on
+        liveTalkURL = d.string(forKey: "liveTalkURL") ?? ""
         pointerTolerance = PointerTolerance(rawValue: d.string(forKey: "pointerTolerance") ?? "") ?? .standard
         tasks = HistoryStore.load()
         // No brain session exists yet: anything still running is from an earlier launch.
@@ -921,7 +938,7 @@ final class AppState: ObservableObject {
     var sharedApp: String? { privateApp.isEmpty ? nil : privateApp }
 
     var menuBarActivity: MenuBarActivity {
-        MenuBarActivity(label: status == .connected ? label : .idle, microphoneOpen: listening || live)
+        MenuBarActivity(label: status == .connected ? label : .idle, microphoneOpen: listening || live || liveTalkActive)
     }
 
     /// The streaming indicator line, while connected.
@@ -1887,6 +1904,7 @@ final class AppState: ObservableObject {
         }
         HistoryStore.save(tasks, session: brainSession)
         demoProgress(t)
+        if t.state == "done" || t.state == "stopped" { liveTalkTaskEnded(t) }
         if settingsWait, !taskIsRunning { applyCustomSettings() }
         if safetyWait, !taskIsRunning {
             safetyWait = false

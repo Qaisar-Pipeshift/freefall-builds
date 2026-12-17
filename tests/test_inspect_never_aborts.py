@@ -60,3 +60,26 @@ def test_a_failed_inspect_is_feedback_and_the_turn_goes_on(monkeypatch):
             return done
 
     asyncio.run(run())
+
+
+def test_a_third_zoom_in_one_turn_is_skipped():
+    # A user's task (2026-12-18) spent 9 s on six zooms that found nothing:
+    # every zoom is another picture for the next turn to read.
+    from io import BytesIO
+
+    from PIL import Image
+
+    from freefall.brain.loop import MAX_INSPECTS_PER_TURN, Brain
+    from freefall.commands import parse_line
+    from freefall.types import Frame
+
+    buf = BytesIO()
+    Image.new("RGB", (200, 100), "white").save(buf, "JPEG")
+    frame = Frame(jpeg=buf.getvalue(), width=200, height=100, t=0.0)
+    b = Brain.__new__(Brain)
+    b.extra_images, b.feedback, b.ax_chain = [], [], None
+    for i in range(MAX_INSPECTS_PER_TURN + 1):
+        Brain._inspect(b, parse_line(f"inspect {i * 10} 0 40 40"), frame)
+    assert MAX_INSPECTS_PER_TURN == 2
+    assert len(b.extra_images) == 2
+    assert b.feedback == ["inspect (20, 0, 60, 40) skipped: at most 2 zooms a turn"]

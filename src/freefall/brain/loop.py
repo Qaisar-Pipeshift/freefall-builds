@@ -180,6 +180,9 @@ def _types_text(acts: list[str]) -> bool:
     return any(VERB_ALIASES.get(v, v) in ("type", "el_type") for v in verbs)
 
 
+MAX_INSPECTS_PER_TURN = 2
+
+
 @dataclass
 class BrainConfig:
     max_turns: int = 6
@@ -1710,6 +1713,11 @@ class Brain:
             self.feedback.append("inspect failed: region outside the screenshot")
             return
         box = (left, top, right, bottom)
+        if sum(1 for f in self.extra_images if (f.label or "").startswith("inspect")) >= MAX_INSPECTS_PER_TURN:
+            # Each zoom is another picture the next turn must read: a user's task
+            # spent 9 s on six zooms that found nothing (2026-12-18).
+            self.feedback.append(f"inspect {box} skipped: at most {MAX_INSPECTS_PER_TURN} zooms a turn")
+            return
         try:
             img = Image.open(BytesIO(frame.jpeg))
             crop = img.crop(box)

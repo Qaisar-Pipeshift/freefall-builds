@@ -1,0 +1,123 @@
+import FreefallClient
+import FreefallCore
+import Foundation
+
+/// Live talk (beta): start and stop, and what the app does with its events.
+/// Nothing here runs unless the user turned it on in Settings > Voice and
+/// pressed Start in the popover.
+extension AppState {
+    static let liveTalkTokenAccount = "LIVE_TALK_TOKEN"
+
+    /// The typed address when it is a valid ws:// or wss:// one.
+    var liveTalkAddress: URL? { LiveTalkURL.validate(liveTalkURL) }
+
+    /// The popover's Start / Stop.
+    func toggleLiveTalk() {
+        if liveTalk != nil { stopLiveTalk(.user) } else { startLiveTalk() }
+    }
+
+    func startLiveTalk() {
+        guard liveTalkOn, liveTalk == nil else { return }
+        guard let base = liveTalkAddress, let url = LiveTalkURL.endpoint(base) else {
+            notify(CompanionNotice(short: "Live talk: set a ws:// address",
+                                   full: "Live talk needs a ws:// or wss:// address (Settings > Voice)."), state: .error)
+            return
+        }
+        // A denied microphone records silence: say so instead of showing Live.
+        if let problem = checkReadiness(for: .spoken) {
+            notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
+            return
+        }
+        let token = KeychainStore.read(account: Self.liveTalkTokenAccount)
+        let mic = MicStreamer(voiceProcessing: true)  // echo cancelling: the voice plays while the mic is open
+        mic.deviceID = chosenMicrophone
+        var voice = speechSettings
+        voice.enabled = true  // live talk is itself the opt-in: the model's replies are spoken
+        liveTalkVoice = Speech.make(voice, openAIKey: speechKey)
+        let live = LiveTalk(mic: mic, socket: URLSessionLiveSocket(url: url, token: token),
+                            transcribe: { _ in nil },  // unused: onClip sends the audio to the brain
+                            speak: { [weak self] text in self?.liveTalkVoice?.speak(text) })
+        live.onReady = { [weak self, weak live] in
+            guard let self, let live, self.liveTalk === live else { return }
+            self.liveTalkDetail = "Listening"
+        }
+        live.onRequest = { [weak self, weak live] text in
+            guard let self, let live, self.liveTalk === live else { return }
+            self.liveTalkAwaiting = true
+            self.ask(text)
+        }
+        live.onClip = { [weak self, weak live] pcm, title in
+            guard let self, let live, self.liveTalk === live else { return }
+            self.liveTalkAwaiting = true
+            self.sendLiveTalkClip(pcm, title: title)
+        }
+        live.onStopped = { [weak self, weak live] reason in
+            guard let self, let live, self.liveTalk === live else { return }
+            self.endLiveTalk(reason)
+        }
+        liveTalk = live
+        liveTalkActive = true
+        liveTalkDetail = "Connecting"
+        do { try live.start() } catch {
+            liveTalk = nil
+            liveTalkActive = false
+            liveTalkDetail = nil
+            liveTalkVoice = nil
+            overlay.model.showError("Microphone unavailable")
+            return
+        }
+        overlay.model.set(state: .listening)
+    }
+
+    /// The words of a job reach the brain exactly as a push to talk does: the
+    /// clip goes through the speech-to-text chosen in Settings (the brain
+    /// transcribes it and starts the task). Without a brain or audio, the
+    /// server's short title is asked instead.
+    func sendLiveTalkClip(_ pcm: Data, title: String) {
+        guard let s = session, !pcm.isEmpty else {
+            if !title.isEmpty { ask(title) }
+            return
+        }
+        s.beginTalk()
+        let piece = LiveTalkURL.sampleRate / 10 * 2  // 100 ms of 16-bit samples, like the microphone sends
+        var i = pcm.startIndex
+        while i < pcm.endIndex {
+            let end = min(i + piece, pcm.endIndex)
+            audioSeq &+= 1
+            s.sendAudio(pcm.subdata(in: i..<end), seq: audioSeq)
+            i = end
+        }
+        s.endAudio()
+    }
+
+    /// The user (or the setting) ends it: the interface updates at once.
+    func stopLiveTalk(_ reason: LiveTalkStop = .user) {
+        guard let live = liveTalk else { return }
+        live.stop(reason)
+        endLiveTalk(reason)
+    }
+
+    /// Idempotent: the session is over, whoever ended it.
+    func endLiveTalk(_ reason: LiveTalkStop) {
+        guard liveTalk != nil else { return }
+        liveTalk = nil
+        liveTalkActive = false
+        liveTalkDetail = nil
+        liveTalkAwaiting = false
+        liveTalkVoice?.stop()
+        liveTalkVoice = nil
+        if overlay.model.state == .listening { overlay.model.set(state: taskIsRunning ? .working : .idle) }
+        if let short = reason.shortMessage, let full = reason.message {
+            notify(CompanionNotice(short: short, full: full), state: .error)
+        }
+    }
+
+    /// A task ended: tell the server how, in one line (what the app shows).
+    func liveTalkTaskEnded(_ t: TaskUpdated) {
+        guard liveTalkAwaiting, let live = liveTalk else { return }
+        liveTalkAwaiting = false
+        let ok = t.state == "done" && !answerIsProblem
+        let said = [t.notes?.last, answer, t.title].lazy.compactMap { $0 }.first { !$0.isEmpty } ?? ""
+        live.sendResult(ok: ok, text: said)
+    }
+}
