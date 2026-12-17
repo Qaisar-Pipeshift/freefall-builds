@@ -1,0 +1,26 @@
+# Which input a web app in real Chrome accepts. Runs only on the bg-test branch; needs no key.
+name: bg
+on:
+  push:
+    branches: [bg-test]
+permissions:
+  contents: read
+concurrency:
+  group: bg
+  cancel-in-progress: true
+jobs:
+  bg:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cd app && swift build --product freefall-client 2>&1 | tail -40; exit ${PIPESTATUS[0]}
+        shell: bash
+      - run: mkdir el && cd el && npm init -y >/dev/null && npm i electron@latest --no-audit --no-fund 2>&1 | tail -3; (node node_modules/electron/install.js || npx install-electron) 2>&1 | tail -3; ls node_modules/electron node_modules/electron/dist | head -20
+      - timeout-minutes: 8
+        run: mkdir -p shots-bg && python3 -u ci-web2.py > shots-bg/log.txt 2>&1; cat shots-bg/log.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with: {name: background, path: shots-bg, retention-days: 5}

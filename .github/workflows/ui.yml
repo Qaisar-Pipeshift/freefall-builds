@@ -1,0 +1,50 @@
+# Pictures of every window on a real Mac, for checking the design. Runs only on the ui-shots branch.
+name: ui
+on:
+  push:
+    branches: [ui-shots]
+permissions:
+  contents: read
+concurrency:
+  group: ui
+  cancel-in-progress: true
+jobs:
+  shots:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cd app && swift build 2>&1 | tail -80; exit ${PIPESTATUS[0]}
+        shell: bash
+      - shell: bash
+        run: |
+          mkdir -p shots; app="app/.build/debug/FreefallApp"
+          shot() {  # file, window, theme, extra arguments
+            rm -f /tmp/id; "$app" --shot "$2" --theme "$3" --frame-file /tmp/id ${4:-} >/dev/null 2>&1 & pid=$!
+            for _ in $(seq 40); do [ -s /tmp/id ] && break; sleep 0.1; done; sleep 1
+            screencapture -x -o -l "$(cat /tmp/id)" "shots/$1.png" 2>/dev/null || echo "no screen capture for $1"
+            wait $pid || true
+          }
+          for t in light dark; do
+            shot "popover-$t" popover $t; shot "popover-real-$t" popover-real $t; shot "disclosure-$t" disclosure $t; shot "history-$t" history $t; shot "onboarding-voice-$t" onboarding-voice $t
+            for p in general voice models custom safety shortcuts privacy about; do shot "settings-$p-$t" settings-$p $t; done
+          done
+          for p in general voice models custom privacy; do for s in 0.35 0.7 1; do shot "settings-$p-dark-$s" settings-$p dark "--scroll $s"; done; done
+          ask() { rm -f /tmp/id; app/.build/debug/freefall-client overlay-demo --state waiting --theme "$2" --seconds 4 --frame-file /tmp/id --text "$3" >/dev/null 2>&1 & pid=$!
+            sleep 3; screencapture -x -R "$(cat /tmp/id)" "shots/ask-$1-$2.png" || true; wait $pid || true; }
+          for t in light dark; do
+            ask short $t "press return"
+            ask long $t 'type "Hey Dana, I am Freefall. I run on our own servers, not on a subscription. I can see the screen, click, type and answer questions, and everything stays with us. This is a test message that is deliberately long so that the card has to wrap it and then shorten it in the middle instead of running off the screen."'
+          done
+          for t in light dark; do
+            rm -f /tmp/id; app/.build/debug/freefall-client overlay-demo --sheet --theme $t --seconds 3.5 --frame-file /tmp/id >/dev/null 2>&1 & pid=$!
+            sleep 2; screencapture -x -o -l "$(cat /tmp/id)" "shots/buddy-$t.png" || true; wait $pid || true
+          done
+          ls -la shots | awk '{print $5,$9}'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with: {name: background, path: shots-bg, retention-days: 5}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with: {name: shots, path: shots, retention-days: 5}

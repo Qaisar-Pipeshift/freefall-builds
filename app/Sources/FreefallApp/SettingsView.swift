@@ -1,0 +1,684 @@
+import FreefallClient
+import FreefallCore
+import SwiftUI
+
+/// Settings: 700 x 520, sidebar + grouped forms.
+struct SettingsView: View {
+    enum Pane: String, CaseIterable, Identifiable {
+        case general = "General", voice = "Voice", models = "Models", custom = "Custom", safety = "Safety", shortcuts = "Shortcuts", privacy = "Privacy", about = "About"
+        var id: String { rawValue }
+        var icon: (String, Color) {
+            switch self {
+            case .general: return ("gearshape.fill", .gray)
+            case .voice: return ("mic.fill", P.canopy)
+            case .models: return ("cpu", P.sky)
+            case .custom: return ("server.rack", P.canopy)
+            case .safety: return ("shield.fill", P.hold)
+            case .shortcuts: return ("command", .gray)
+            case .privacy: return ("lock.fill", P.landed)
+            case .about: return ("info", .gray)
+            }
+        }
+    }
+
+    @ObservedObject var state: AppState
+    @ViewState var pane: Pane? = .general
+    @StateObject var mic = MicrophonePermission()
+    @StateObject var appNotes = AppNotesModel()
+    @ViewState var reportNote: String?
+    @ViewState var noteApp = ""
+    @ViewState var noteText = ""
+    /// The app whose notes Remove is about to delete (asks first).
+    @ViewState var removeNotesApp: String?
+
+    init(state: AppState, initialPane: Pane = .general) {
+        self.state = state
+        _pane = ViewState(wrappedValue: initialPane)
+    }
+
+    var body: some View {
+        TwoPane(sideWidth: 170, size: CGSize(width: 700, height: 520)) {
+            List(Pane.allCases, selection: $pane) { p in
+                Label {
+                    Text(p.rawValue).font(T.body)
+                } icon: {
+                    Image(systemName: p.icon.0).font(.system(size: 10, weight: .semibold)).foregroundStyle(.white)
+                        .frame(width: 20, height: 20)
+                        .background(RoundedRectangle(cornerRadius: 5).fill(p.icon.1.opacity(0.85)))
+                }
+                .tag(p)
+            }
+        } page: {
+            detailPane
+        }
+    }
+
+    var detailPane: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text((pane ?? .general).rawValue).font(T.title).foregroundStyle(P.ink)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 8)
+            Group {
+                switch pane ?? .general {
+                case .general: general
+                case .models: models
+                case .custom: CustomPane(state: state)
+                case .safety: safety
+                case .privacy: privacy
+                case .shortcuts: shortcuts
+                case .voice: voice
+                case .about: about
+                }
+            }
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
+            .toggleStyle(CanopySwitch())
+        }
+    }
+
+    var general: some View {
+        Form {
+            Section(header: FormHeader("Behaviour")) {
+                LabeledContent("Input mode") {
+                    ModeSegments(mode: $state.mode, driveAllowed: $state.driveConsent).frame(width: 320)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Text("Speed").accessibilityHidden(true)
+                        Spacer()
+                        Text("Careful").font(T.caption).foregroundStyle(P.ink3)
+                        Slider(value: $state.speed, in: 0...1, step: 0.5).labelsHidden().frame(width: 150)
+                            .accessibilityLabel("Speed")
+                        Text("Fast").font(T.caption).foregroundStyle(P.ink3)
+                    }
+                    Text("How long it waits when a step seems to change nothing: 0.7 to 2.5 seconds. Careful suits slow apps and sites.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
+                .onChange(of: state.speed) { _, _ in state.speedChanged() }
+            }
+            Section(header: FormHeader("Freefall's cursor")) {
+                Toggle("Show it", isOn: $state.showBuddy)
+                Toggle("Follow my pointer when idle", isOn: $state.followCursor)
+                LabeledContent("Color") { CursorColorPicker(hex: $state.cursorColor) }
+                Picker("Glide", selection: $state.cursorSpeed) {
+                    Text("Slow").tag(Theme.Buddy.Speed.slow)
+                    Text("Normal").tag(Theme.Buddy.Speed.normal)
+                    Text("Fast").tag(Theme.Buddy.Speed.fast)
+                }
+                .pickerStyle(.segmented)
+            }
+            Section(header: FormHeader("Drawing on screen")) {
+                Toggle(isOn: $state.drawingOn) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Let Freefall draw on my screen")
+                        Text("Boxes, arrows, numbered steps, notes and written answers. Esc clears them; click one to dismiss it.")
+                            .font(T.callout).foregroundStyle(P.ink2)
+                    }
+                }
+                Toggle(isOn: $state.drawingsVisible) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Let the model see its drawings")
+                        Text("On: the drawings are in the screenshots, so the model can check where it drew. Private mode never includes them.")
+                            .font(T.callout).foregroundStyle(P.ink2)
+                    }
+                }
+            }
+            startupSection
+            Section(header: FormHeader("Setup")) {
+                LabeledContent("Onboarding") {
+                    Button("Run onboarding again") { state.runOnboarding() }
+                        .accessibilityHint("Opens the first-run setup from the start. Your settings and consent stay.")
+                }
+            }
+        }
+    }
+
+    var safetySection: some View {
+        Section(header: FormHeader("Safety")) {
+            Toggle(isOn: $state.confirmRisky) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Ask before sending, deleting, paying or entering a password")
+                    Text("Off is auto mode: it sends, deletes and pays without asking, also when it misread the screen. It still asks before quitting an app or closing a window or tab.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Picker("In Drive, pause when I", selection: $state.pausing) {
+                    ForEach(AppState.Pausing.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                Text(state.pausing.note + " Background never pauses.").font(T.callout).foregroundStyle(P.ink2)
+            }
+            Stepper(value: $state.countdown, in: 1...AppState.maxCountdown) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack { Text("Time to answer"); Spacer(); Text("\(state.countdown) s").font(T.mono.monospacedDigit()).foregroundStyle(P.ink2) }
+                    Text("How long a question waits for you. No answer means no.").font(T.callout).foregroundStyle(P.ink2)
+                }
+            }
+            Toggle(isOn: $state.driveConsent) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Allow Drive mode")
+                    Text("Drive uses your real mouse and keyboard. Press Esc twice to stop.").font(T.callout).foregroundStyle(P.ink2)
+                }
+            }
+            LabeledContent("Stop") { Text("Esc twice, always on").foregroundStyle(P.ink2) }
+            if state.pausing == .move {
+                VStack(alignment: .leading, spacing: 4) {
+                    Picker("Pointer tolerance", selection: $state.pointerTolerance) {
+                        ForEach(PointerTolerance.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    Text(state.pointerTolerance.note + " Used in Drive and Dry-run.").font(T.callout).foregroundStyle(P.ink2)
+                }
+            }
+        }
+    }
+
+    /// Freefall's own helper process. Nothing to set up: shown only when it
+    /// has a problem, or on request.
+    var helperSection: some View {
+        Section(header: FormHeader("Freefall's helper")) {
+            LabeledContent("Status") { statusDot }
+            if let note = state.brainNote {
+                Text(note).font(T.callout).foregroundStyle(P.ink2).textSelection(.enabled)
+            }
+            if case .unreachable = state.status { Button("Try again") { state.connect() } }
+            DisclosureGroup("Advanced", isExpanded: $showHelper) {
+                Text("A small program on this Mac, also called the brain in messages. It is not a model: it passes your request to the model above and the steps back to the app. Leave this alone unless you run your own.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+                LabeledContent("Address") {
+                    TextField("", text: $state.brainURL).font(T.mono).settingsField(260).accessibilityLabel("Brain address")
+                }
+                Toggle("Start the brain automatically", isOn: $state.autoStartBrain)
+            }
+        }
+    }
+
+    @ViewState var showHelper = false
+
+    var modelSection: some View {
+        Section(header: FormHeader("Model")) {
+            LabeledContent("Provider and model") {
+                HStack {
+                    Picker("", selection: Binding(get: { state.provider }, set: { name in
+                        state.provider = name
+                        state.model = state.startingModel(for: name)
+                        state.brainSettingsChanged()
+                    })) {
+                        ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
+                    }.labelsHidden().frame(width: 110)
+                    if state.provider != CustomEndpoint.providerName {
+                        TextField("", text: $state.model).font(T.mono).settingsField(150).accessibilityLabel("Model")
+                            .onSubmit { state.brainSettingsChanged() }
+                    }
+                }
+            }
+            if state.provider == CustomEndpoint.providerName {
+                LabeledContent("Your own server") {
+                    HStack(spacing: 8) {
+                        Text(state.model.isEmpty ? "No model yet" : state.model).font(T.mono).foregroundStyle(P.ink2)
+                        Button("Open Custom") { pane = .custom }
+                    }
+                }
+            } else {
+                ModelPicksNote(provider: state.provider, model: state.model)
+            }
+            ChatGPTPlanRow(state: state)
+        }
+    }
+
+    var statusDot: some View {
+        let (text, color): (String, Color) = {
+            switch state.status {
+            case .connected: return ("Connected", P.landed)
+            case .connecting: return ("Connecting", P.hold)
+            case .unreachable: return ("Not reachable", P.cutaway)
+            case .off: return ("Not connected", P.ink3)
+            }
+        }()
+        return HStack(spacing: 5) {
+            Circle().fill(color).frame(width: 6, height: 6)
+            Text(text).font(T.caption).foregroundStyle(P.ink2)
+        }
+    }
+
+    @ViewState var keyDraft = KeychainDraft()
+    @ViewState var keyAccount = "OPENAI_API_KEY"
+
+    var models: some View {
+        Form {
+            modelSection
+            helperSection
+            if state.provider != CustomEndpoint.providerName { keysSection }
+        }
+    }
+
+    var keysSection: some View {
+        Section(header: FormHeader("API keys")) {
+            Picker("Key", selection: $keyAccount) {
+                // Not Custom's: its own form ties the key to its server.
+                ForEach(BrainLaunch.providers.filter { !$0.keyOptional }.compactMap(\.keyAccount), id: \.self) {
+                    Text($0).font(T.mono)
+                }
+            }
+            .onChange(of: keyAccount) { _, _ in
+                keyDraft = KeychainDraft()
+            }
+            if KeychainStore.has(account: keyAccount) && !keyDraft.replacing {
+                LabeledContent("Saved in Keychain") {
+                    Button("Replace") { keyDraft.beginReplacement() }
+                }
+            } else {
+                LabeledContent("New key") {
+                    HStack(spacing: 8) {
+                        SecureField("", text: $keyDraft.value, prompt: Text("Paste the key")).settingsField(230)
+                            .accessibilityLabel("Paste the key")
+                        Button("Save") {
+                            if keyDraft.save(using: { KeychainStore.save($0, account: keyAccount) }) {
+                                state.keySaved(account: keyAccount)
+                            }
+                        }.disabled(!keyDraft.canSave)
+                    }
+                }
+            }
+            if keyDraft.saveFailed { Text("Could not save to Keychain. Try again.").foregroundStyle(.red) }
+            Text("Keys stay in your login Keychain. Freefall hands the selected model's key (and the OpenAI key, for voice) only to the brain it starts on this Mac, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment.")
+                .font(T.callout).foregroundStyle(P.ink2)
+        }
+    }
+
+    var safety: some View { Form { safetySection } }
+
+    var privacy: some View {
+        Form {
+            Section(header: FormHeader("What leaves your Mac")) {
+                Picker("Share", selection: $state.captureMode) {
+                    Text("Whole screen").tag(CaptureMode.screen)
+                    Text("Private mode: one app").tag(CaptureMode.app)
+                }
+                if state.captureMode == .app {
+                    Picker("App to share", selection: $state.privateApp) {
+                        Text("Pick an app").tag("")
+                        ForEach(Self.appChoices(state.privateApp), id: \.self) { Text($0).tag($0) }
+                    }
+                }
+                Text(state.sendingText + ".").font(T.callout).foregroundStyle(P.ink2)
+                Text(state.captureMode == .screen
+                     ? "Every window on the display you are using streams to the model while Freefall runs, plus your voice and the text of the app you are using."
+                     : "Only that app's windows are sent; everything else is blacked out, and Freefall reads and acts in that app only.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+                if state.companion.memoryEnabled {
+                    Text(state.shownRecipients.isEmpty ? Disclosure.memoryLocal : Disclosure.memorySent)
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
+                if appNotes.answer.enabled, !appNotes.answer.apps.isEmpty {
+                    Text(Disclosure.appNotesLine(recipient: state.notesRecipient))
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
+            }
+            Section(header: FormHeader("Hidden apps")) {
+                ForEach(state.hiddenApps) { app in
+                    LabeledContent(app.name) { Button("Remove") { state.hiddenApps.removeAll { $0.id == app.id } } }
+                }
+                LabeledContent("Hide another app") {
+                    Menu("Choose an app") {
+                        ForEach(Self.hideableApps(not: state.hiddenApps)) { app in
+                            Button(app.name) { state.hiddenApps.append(app) }
+                        }
+                    }
+                    .fixedSize()
+                }
+                Text("Their windows are left out of every screenshot. While one is in front, Freefall sends no screen at all. Open an app to find it in the list.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
+            Section(header: FormHeader("Live mode")) {
+                Toggle(isOn: $state.liveAllowed) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Show Live mode")
+                        Text("Live keeps your microphone and screen streaming to Google or OpenAI. Off: its switch is hidden and neither gets anything from Live.")
+                            .font(T.callout).foregroundStyle(P.ink2)
+                    }
+                }
+            }
+            Section(header: FormHeader("What the model sees")) {
+                Toggle("Let the model see Freefall", isOn: $state.letModelSeeFreefall)
+                Text("Off: the buddy, pills and popover are hidden from screen capture.").font(T.callout).foregroundStyle(P.ink2)
+            }
+            memorySection
+            appNotesSection
+            Section(header: FormHeader("Permissions")) {
+                let granted = state.currentPermissions()
+                permissionRow("Screen Recording", granted.screenRecordingWorks) {
+                    PermissionsModel.open("Privacy_ScreenCapture")
+                }
+                permissionRow(ControlPermission.name(), granted.accessibility) {
+                    PermissionsModel.open("Privacy_Accessibility")
+                }
+                if let note = ControlPermission.note() {
+                    Text(note).font(T.callout).foregroundStyle(P.ink2)
+                }
+                if let stale = InputReadiness.staleGrantNote(granted) {
+                    Text(stale).font(T.callout).foregroundStyle(P.ink2)
+                }
+                permissionRow("Microphone", mic.status == .authorized,
+                              button: mic.status == .notDetermined ? "Allow" : "Open") {
+                    Task { await mic.resolve { PermissionsModel.open("Privacy_Microphone") } }
+                }
+                .disabled(mic.requesting)
+                .onAppear { mic.refresh() }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    mic.refresh()
+                }
+            }
+        }
+    }
+
+    /// Running apps for the Private mode picker, keeping the saved one listed.
+    /// Running apps with windows of their own that are not hidden yet.
+    static func hideableApps(not hidden: [HiddenApp]) -> [HiddenApp] {
+        let taken = Set(hidden.map(\.id))
+        let apps = NSWorkspace.shared.runningApplications.filter {
+            $0.activationPolicy == .regular && $0.processIdentifier != ProcessInfo.processInfo.processIdentifier
+        }
+        let found = apps.compactMap { a in a.bundleIdentifier.map { HiddenApp(id: $0, name: a.localizedName ?? $0) } }
+        return Set(found).filter { !taken.contains($0.id) }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    static func appChoices(_ saved: String) -> [String] {
+        var apps = AppState.shareableApps()
+        if !saved.isEmpty, !apps.contains(saved) { apps.insert(saved, at: 0) }
+        return apps
+    }
+
+    func permissionRow(_ name: String, _ ok: Bool, button: String = "Open", action: @escaping () -> Void) -> some View {
+        LabeledContent(name) {
+            HStack {
+                Image(systemName: ok ? "checkmark.circle.fill" : "circle").foregroundStyle(ok ? P.landed : P.ink3)
+                Button(button, action: action)
+            }
+        }
+    }
+
+    var shortcuts: some View {
+        Form {
+            Section(header: FormHeader("Keys")) {
+                Picker("How to talk", selection: $state.talkToggles) {
+                    Text("Hold the keys").tag(false)
+                    Text("Press once to start, again to send").tag(true)
+                }
+                LabeledContent(state.talkToggles ? "Talk (press)" : "Talk (hold)") {
+                    ShortcutRecorder(current: state.companion.talk, others: [state.companion.stop, state.companion.open],
+                                     clearable: false) { s in
+                        if let s { state.companion.talk = s }
+                    }
+                }
+                if state.talkToggles {
+                    Text("Esc while listening throws the recording away. After two minutes it is sent by itself.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
+                LabeledContent("Open the command box") {
+                    ShortcutRecorder(current: state.companion.open, others: [state.companion.talk, state.companion.stop],
+                                     clearable: true) { s in
+                        state.companion.open = s
+                    }
+                }
+                if let note = state.openShortcutNote { Text(note).font(T.callout).foregroundStyle(P.cutaway) }
+                LabeledContent("Stop everything") { Keycap(text: "Esc Esc") }
+                LabeledContent("Also stop with") {
+                    ShortcutRecorder(current: state.companion.stop, others: [state.companion.talk, state.companion.open],
+                                     clearable: true) { s in
+                        state.companion.stop = s
+                    }
+                }
+                LabeledContent("Confirm / cancel") { HStack { Keycap(text: "Return"); Keycap(text: "Esc") } }
+                if let note = state.shortcutNote { Text(note).font(T.callout).foregroundStyle(P.cutaway) }
+                Text("Esc twice always stops everything and cannot be changed. Shortcuts macOS already uses (Spotlight, screenshots, app switching and others) are refused.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+                if state.companion.talk != .defaultTalk {
+                    Button("Restore ⌃Space") { state.companion.talk = .defaultTalk }.buttonStyle(LinkButton())
+                }
+            }
+        }
+    }
+
+    @ViewState var microphoneList: [AudioInputDevice] = []
+
+    var voice: some View {
+        Form {
+            Section(header: FormHeader("Voice")) {
+                Picker("Microphone", selection: Binding(get: { state.companion.microphoneUID ?? "" },
+                                                        set: { state.companion.microphoneUID = $0.isEmpty ? nil : $0 })) {
+                    Text("System default").tag("")
+                    ForEach(microphoneList) { Text($0.name).tag($0.uid) }
+                    if let uid = state.companion.microphoneUID, MicrophoneChoice.resolve(uid: uid, in: microphoneList) == nil {
+                        Text("Not connected (system default)").tag(uid)
+                    }
+                }
+                LabeledContent("Format") { Text("24 kHz mono, 40 ms chunks").font(T.mono).foregroundStyle(P.ink2) }
+                Text("The microphone opens while you hold the talk keys, and stays open while Live is on. A chosen microphone that is unplugged falls back to the system default.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
+            Section(header: FormHeader("My own servers")) {
+                LabeledContent("Speech to text and text to speech") {
+                    Button("Set up in Custom") { pane = .custom }
+                        .accessibilityHint("Opens the page with your servers' addresses, models and keys")
+                }
+            }
+            Section(header: FormHeader("Speech to text")) {
+                Toggle(isOn: Binding(get: { state.voiceLocal }, set: { on in state.setVoiceLocal(on) })) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Voice stays on this Mac")
+                        Text("Your speech is turned into text by a Whisper server on this Mac (\(BrainLaunch.Voice.localURL)), never sent to a cloud service. The text of your request still goes to the model you picked. Live mode stays off while this is on, because it streams your voice to its model. Set up the server once: the README section Voice that stays on your Mac.")
+                            .font(T.callout).foregroundStyle(P.ink2)
+                        if let m = LocalSpeechModel.named(state.speechModel) {
+                            // The model wins over this switch, so off here does not mean Live can start.
+                            Text("\(m.name) is picked below, in Speech recognition. Live mode stays off while it is, even with this switch off.")
+                                .font(T.callout).foregroundStyle(P.ink2)
+                        }
+                    }
+                }
+                Picker("Language", selection: Binding(get: { state.voiceLanguage }, set: { code in
+                    state.voiceLanguage = code
+                    state.brainSettingsChanged()
+                })) {
+                    ForEach(BrainLaunch.Voice.languages, id: \.code) { Text($0.name).tag($0.code) }
+                }
+                Text("The language you speak. It goes to speech to text and tells the model how to read your request. Applies to the brain Freefall starts.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
+            SpeechRecognitionSection(state: state)
+            Section(header: FormHeader("Spoken replies")) {
+                Toggle(isOn: $state.voiceOn) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Speak replies")
+                        Text("Off by default. Answers are always written on screen; this reads them out loud too.")
+                            .font(T.callout).foregroundStyle(P.ink2)
+                    }
+                }
+                Picker("Voice engine", selection: $state.voiceEngine) {
+                    Text("On this Mac").tag(SpeechSettings.Engine.system)
+                    Text("OpenAI (cloud)").tag(SpeechSettings.Engine.openai)
+                    Text("My server (Custom)").tag(SpeechSettings.Engine.custom)
+                }
+                .disabled(!state.voiceOn)
+                .onChange(of: state.voiceEngine) { _, _ in state.voiceName = "" }
+                if state.voiceEngine == .custom {
+                    LabeledContent("Voice") { Text("Set in Custom, with its server").foregroundStyle(P.ink2) }
+                } else {
+                    Picker("Voice", selection: $state.voiceName) {
+                        Text("Default").tag("")
+                        if state.voiceEngine == .system {
+                            ForEach(SystemSpeech.voices, id: \.id) { v in Text(v.name).tag(v.id) }
+                        } else {
+                            ForEach(SpeechSettings.cloudVoices, id: \.self) { Text($0.capitalized).tag($0) }
+                        }
+                    }
+                    .disabled(!state.voiceOn)
+                }
+                HStack {
+                    Text("Rate").accessibilityHidden(true)
+                    Spacer()
+                    Text("Slow").font(T.caption).foregroundStyle(P.ink3)
+                    Slider(value: $state.voiceRate, in: 0...1).labelsHidden().frame(width: 150)
+                        .accessibilityLabel("Speech rate")
+                    Text("Fast").font(T.caption).foregroundStyle(P.ink3)
+                }
+                .disabled(!state.voiceOn)
+                LabeledContent("Test") {
+                    Button("Play a test reply") { state.playTestReply() }
+                        .accessibilityHint("Speaks one sample line in the chosen voice. No microphone needed.")
+                }
+                .disabled(!state.voiceOn)
+                Text(voiceNote).font(T.callout).foregroundStyle(P.ink2)
+            }
+        }
+        .onAppear { microphoneList = state.microphones.inputDevices() }
+    }
+
+    var voiceNote: String {
+        switch state.voiceEngine {
+        case .system:
+            return "Spoken on this Mac: no key, nothing leaves your computer. The talk keys or Esc stop it at once."
+        case .openai:
+            return KeychainStore.has(account: "OPENAI_API_KEY")
+                ? "Each reply's text goes to OpenAI with your OpenAI key and plays as it streams. The talk keys or Esc stop it at once."
+                : "Needs an OpenAI key (Settings > Models). Until then replies are spoken on this Mac."
+        case .custom:
+            return state.custom.speakURL == nil
+                ? "Set up your speech server in Settings > Custom. Until then replies are spoken on this Mac."
+                : "Each reply's text goes to your own speech server and plays as it streams. If it does not answer, this Mac speaks instead."
+        }
+    }
+
+    @ViewState var launchAtLogin = false
+    @ViewState var launchNote: String?
+
+    var startupSection: some View {
+        Section(header: FormHeader("Startup")) {
+            Toggle("Open Freefall at login", isOn: Binding(get: { launchAtLogin }, set: { on in
+                state.loginItem.set(on)
+                launchAtLogin = state.loginItem.isOn
+                launchNote = state.loginItem.note
+            }))
+            if let launchNote { Text(launchNote).font(T.callout).foregroundStyle(P.ink2) }
+            Toggle(isOn: $state.updateDaily) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Check for updates once a day")
+                    Text("Asks GitHub for a newer signed release and only tells you; nothing downloads without your OK. Off: Freefall checks only when you pick Check for Updates in the menu-bar icon's right-click menu.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
+            }
+        }
+        .onAppear {
+            launchAtLogin = state.loginItem.isOn
+            launchNote = state.loginItem.note
+        }
+    }
+
+    @ViewState var memoryContents = MemoryStore.Contents()
+
+    var memorySection: some View {
+        Section(header: FormHeader("Memory")) {
+            Toggle(isOn: $state.companion.memoryEnabled) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Remember my recent tasks and preferences")
+                    Text("Kept only on this Mac in ~/.freefall/memory.json (readable by you alone). A short summary goes to the model you picked with each request, so it plans with your context. Nothing else leaves the Mac.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
+            }
+            if memoryContents.isEmpty {
+                Text("Nothing remembered yet.").font(T.callout).foregroundStyle(P.ink3)
+            } else {
+                ForEach(memoryContents.preferences) { e in
+                    LabeledContent("Preference") { Text(e.text).font(T.callout).lineLimit(2).textSelection(.enabled) }
+                }
+                ForEach(memoryContents.tasks) { e in
+                    LabeledContent("Task") { Text(e.text).font(T.callout).lineLimit(1).truncationMode(.middle).textSelection(.enabled) }
+                }
+            }
+            Button("Clear memory") {
+                state.clearMemory()
+                memoryContents = state.memory.load()
+            }
+            .disabled(memoryContents.isEmpty)
+        }
+        .onAppear { memoryContents = state.memory.load() }
+    }
+
+    /// Per-app notes (#143): the brain keeps them and sends an app's notes
+    /// only while that app is the one Freefall works in or the one in front.
+    var appNotesSection: some View {
+        Section(header: FormHeader("Notes for one app")) {
+            Text("Instructions the model follows in one app only, such as how to sign emails in your mail app. An app's notes are sent only with requests while that app is the one Freefall works in or the one in front, never for other apps. They never turn confirmations off.")
+                .font(T.callout).foregroundStyle(P.ink2)
+            Text(Disclosure.appNotesLine(recipient: state.notesRecipient)).font(T.callout).foregroundStyle(P.ink2)
+            if !appNotes.answer.enabled {
+                Text("Notes are off in the brain's config (app_notes = false), so none are sent.")
+                    .font(T.callout).foregroundStyle(P.ink3)
+            }
+            ForEach(appNotes.answer.appNames, id: \.self) { app in
+                LabeledContent(app) {
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            // Keyed by position, never by the text: two equal notes
+                            // would make SwiftUI log a fault that quotes them.
+                            ForEach(Array((appNotes.answer.apps[app] ?? []).enumerated()), id: \.offset) { _, line in
+                                Text(line).font(T.callout).lineLimit(2).textSelection(.enabled)
+                            }
+                        }
+                        Button("Remove") { removeNotesApp = app }
+                            .disabled(appNotes.working)
+                    }
+                }
+            }
+            Picker("App", selection: $noteApp) {
+                Text("Choose a running app").tag("")
+                ForEach(appNotes.choices, id: \.self) { Text($0).tag($0) }
+            }
+            TextField("Note", text: $noteText, prompt: Text("One line, up to 200 characters"))
+            Button("Add note") {
+                appNotes.add(app: noteApp, note: noteText) { ok in if ok { noteText = "" } }
+            }
+            .disabled(appNotes.working || noteApp.isEmpty || noteText.trimmingCharacters(in: .whitespaces).isEmpty)
+            if let why = appNotes.error { Text(why).font(T.callout).foregroundStyle(.red) }
+        }
+        .confirmationDialog(
+            "Remove all notes for \(removeNotesApp ?? "this app")?",
+            isPresented: Binding(get: { removeNotesApp != nil }, set: { if !$0 { removeNotesApp = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Remove all notes", role: .destructive) {
+                if let app = removeNotesApp { appNotes.remove(app: app) }
+                removeNotesApp = nil
+            }
+            Button("Cancel", role: .cancel) { removeNotesApp = nil }
+        } message: {
+            Text("Every note for this app is deleted. This cannot be undone.")
+        }
+        .onAppear {
+            appNotes.refreshChoices()
+            appNotes.refresh()
+        }
+    }
+
+    var about: some View {
+        Form {
+            Section {
+                HStack(spacing: 12) {
+                    DropMark(size: 36)
+                    VStack(alignment: .leading) {
+                        Text("Freefall").font(T.title)
+                        Text("Version \(Freefall.version). Open source, model-agnostic.").font(T.callout).foregroundStyle(P.ink2)
+                    }
+                }
+            }
+            Section(header: FormHeader("Something not working?")) {
+                HStack {
+                    Button("Copy a report") { reportNote = state.pasteboard.write(state.diagnosticReport()) ? "Copied" : "Could not copy" }
+                    if let reportNote { Text(reportNote).font(T.caption).foregroundStyle(P.ink2) }
+                }
+                Text(DiagnosticReport.contents).font(T.callout).foregroundStyle(P.ink2)
+            }
+        }
+    }
+}
