@@ -144,7 +144,7 @@ struct HistoryView: View {
             let waited = s.waitedMs.map { ", waited for you \(Int($0))" } ?? ""
             return "\(s.ok ? "ok" : "FAILED (\(s.why ?? "no reason given"))")  \(s.line)  [\(times)\(waited)]"
         }
-        return (["\(t.mode), \(t.state), \(String(format: "%.1f s", t.duration))"] + steps + t.notes.map { "note: \($0)" }).joined(separator: "\n")
+        return (["\(t.mode), \(t.state), \(String(format: "%.1f s", t.duration))", "asked: \(t.title)"] + steps + t.notes.map { "note: \($0)" }).joined(separator: "\n")
     }
 
     func meta(_ t: TaskRecord, waited: Double) -> String {

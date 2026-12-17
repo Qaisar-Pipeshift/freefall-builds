@@ -36,6 +36,39 @@ enum ApplicationNames {
 
     static func matches(_ query: String, url: URL) -> Bool { match(query, url: url) != nil }
 
+    /// Up to three names that are spelled or sound close to `query` (letters and
+    /// digits only, case ignored): at most one edit per three letters, or one
+    /// contains the other. Closest first. "hardr" and "herder" find "Herdr".
+    static func closest(_ query: String, among names: [String], limit: Int = 3) -> [String] {
+        func key(_ s: String) -> [Character] { Array(s.lowercased().filter { $0.isLetter || $0.isNumber }) }
+        let q = key(query)
+        guard q.count >= 2 else { return [] }
+        var scored: [(Int, String)] = []
+        for name in Set(names) {
+            let n = key(name)
+            guard !n.isEmpty else { continue }
+            let d = distance(q, n)
+            let contains = min(q.count, n.count) >= 3 && (String(n).contains(String(q)) || String(q).contains(String(n)))
+            if d <= max(1, max(q.count, n.count) / 3) || contains { scored.append((contains && d > 2 ? 2 : d, name)) }
+        }
+        return scored.sorted { $0.0 != $1.0 ? $0.0 < $1.0 : $0.1 < $1.1 }.prefix(limit).map(\.1)
+    }
+
+    static func distance(_ a: [Character], _ b: [Character]) -> Int {
+        if a.isEmpty { return b.count }
+        var row = Array(0...b.count)
+        for i in 1...a.count {
+            var prev = row[0]
+            row[0] = i
+            for j in stride(from: 1, through: b.count, by: 1) {
+                let cur = row[j]
+                row[j] = min(row[j] + 1, row[j - 1] + 1, prev + (a[i - 1] == b[j - 1] ? 0 : 1))
+                prev = cur
+            }
+        }
+        return row[b.count]
+    }
+
     /// Fallback when the ordinary filename and running-app lookups miss.
     /// A localized name never wins over another app's identity: when any
     /// bundle matches by filename, bundle identifier or Info.plist name, only
