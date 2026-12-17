@@ -302,7 +302,7 @@ public final class LiveTalk: @unchecked Sendable {
             stop(.user)  // the caller reports the microphone problem itself
             throw error
         }
-        let receiver = Task { [weak self] in await self?.receiveLoop() }
+        let receiver = Task { [weak self] in _ = await self?.receiveLoop() }
         let watcher = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
