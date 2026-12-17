@@ -21,7 +21,11 @@ jobs:
       - run: sw_vers && swift --version
       # Build first and on its own: a compile error shows without waiting for the tests.
       - run: |
-          cd app && { swift build > ../build.log 2>&1; rc=$?; grep -E ' error: ' ../build.log | sort -u | head -60; tail -40 ../build.log; exit $rc; }
+          cd app
+          rc=0; swift build > ../build.log 2>&1 || rc=$?
+          grep -E ' error: ' ../build.log | sort -u | head -60 || true
+          tail -40 ../build.log || true
+          exit $rc
         shell: bash
       # Apart: the app tests lay out whole windows on the main thread, which made a timed animation test in the other
       # group late.
