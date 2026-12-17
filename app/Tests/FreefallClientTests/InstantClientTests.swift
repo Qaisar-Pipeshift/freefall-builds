@@ -11,6 +11,7 @@ import Testing
 
     func executor(_ mode: InputMode, target: String? = nil, opens: Opens) -> Executor {
         let e = Executor(mode: mode, targetApp: target)
+        e.bringForward = { _ in }  // never raise a real app in tests
         e.resolveOpen = { name in
             switch name.lowercased() {
             case "safari": return .app(path: "/Applications/Safari.app")
@@ -104,6 +105,37 @@ import Testing
             }
         }
         #expect(opens.calls.isEmpty)
+    }
+
+    @Test func raiseOpenedAppsBringsTheAppForwardOnTheWholeScreenOnly() {
+        let opens = Opens()
+        var raised: [pid_t] = []
+        // Off (default): Background opens behind, nothing is raised.
+        let off = executor(.background, opens: opens)
+        off.runningPID = { _ in 4242 }
+        off.bringForward = { raised.append($0) }
+        #expect(off.execute(.open(target: "Safari"), mapping: nil).ok)
+        #expect(opens.calls.last?.1 == false && raised.isEmpty)
+        // On, whole screen: activated and raised.
+        let on = executor(.background, opens: opens)
+        on.raiseOpenedApps = true
+        on.runningPID = { _ in 4242 }
+        on.bringForward = { raised.append($0) }
+        #expect(on.execute(.open(target: "Safari"), mapping: nil).ok)
+        #expect(opens.calls.last?.1 == true && raised == [4242])
+        // On, but Private mode (a target app): unchanged, never raised.
+        let bound = executor(.background, target: "Safari", opens: opens)
+        bound.raiseOpenedApps = true
+        bound.runningPID = { _ in 4242 }
+        bound.bringForward = { raised.append($0) }
+        #expect(bound.execute(.open(target: "Safari"), mapping: nil).ok)
+        #expect(opens.calls.last?.1 == false && raised == [4242])
+        // Dry-run never opens or raises.
+        let dry = executor(.dryRun, opens: opens)
+        dry.raiseOpenedApps = true
+        dry.bringForward = { raised.append($0) }
+        let count = opens.calls.count
+        #expect(dry.execute(.open(target: "Safari"), mapping: nil).ok && opens.calls.count == count && raised == [4242])
     }
 
     @Test func openFollowsTheMode() {

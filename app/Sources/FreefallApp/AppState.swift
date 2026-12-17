@@ -289,6 +289,10 @@ final class AppState: ObservableObject {
     @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "followCursor"); overlay.model.followPointer = followCursor } }
     @Published var speed: Double { didSet { defaults.set(speed, forKey: "speed") } }
     @Published var letModelSeeFreefall: Bool { didSet { defaults.set(letModelSeeFreefall, forKey: "seeFreefall") } }
+    /// Whole screen: apps Freefall opens come to the front (SessionConfig.raiseOpenedApps).
+    @Published var raiseOpenedApps: Bool {
+        didSet { defaults.set(raiseOpenedApps, forKey: "raiseOpenedApps"); session?.raiseOpenedApps = raiseOpenedApps }
+    }
     /// Drawings (Settings > General): the model may draw on screen, sees its
     /// own drawings in the frames (on by default, so it can check them), and
     /// the companion glides at this speed.
@@ -709,6 +713,7 @@ final class AppState: ObservableObject {
         followCursor = d.object(forKey: "followCursor") as? Bool ?? true
         speed = d.object(forKey: "speed") as? Double ?? 0.5
         letModelSeeFreefall = d.bool(forKey: "seeFreefall")
+        raiseOpenedApps = d.bool(forKey: "raiseOpenedApps")
         drawingOn = d.object(forKey: "drawingOn") as? Bool ?? true
         drawingsVisible = d.object(forKey: "drawingsVisible") as? Bool ?? true
         cursorColor = d.string(forKey: "cursorColor") ?? ""
@@ -1247,6 +1252,7 @@ final class AppState: ObservableObject {
         cfg.resumesAfterInput = true
         cfg.speaksSteps = voiceOn
         cfg.capture.includeOwnWindows = letModelSeeFreefall
+        cfg.raiseOpenedApps = raiseOpenedApps
         cfg.capture.hiddenApps = Set(hiddenApps.map(\.id))
         overlay.setVisibleToCapture(letModelSeeFreefall)
         cfg.drawingsVisible = drawingsVisible

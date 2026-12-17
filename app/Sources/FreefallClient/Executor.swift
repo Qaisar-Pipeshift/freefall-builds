@@ -851,6 +851,30 @@ public final class Executor {
     /// Set by the session. Missing capture identity must never select a default browser.
     public var targetBrowser: () -> URL? = { nil }
     public var defaultHandler: (URL) -> URL? = { NSWorkspace.shared.urlForApplication(toOpen: $0) }
+    /// Whole screen: bring the app `open` names to the front in every mode that
+    /// acts (the session sets it; never with a target app). macOS ignores
+    /// `activates` from a menu-bar app that is not itself active, so this also
+    /// raises it through Accessibility (bringForward).
+    public var raiseOpenedApps = false
+    /// Brings a running app to the front with its windows (AXFrontmost, then
+    /// AXRaise on its main window) and waits, briefly, until it is in front so
+    /// the next screenshot shows it. Needs Accessibility. Replaceable in tests.
+    public var bringForward: (pid_t) -> Void = { pid in
+        guard pid != ProcessInfo.processInfo.processIdentifier, NSRunningApplication(processIdentifier: pid) != nil else { return }
+        let app = AXUIElementCreateApplication(pid)
+        for _ in 0..<10 {  // a just-launched app may need a moment before it answers
+            if AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue) == .success { break }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        var win: CFTypeRef?
+        if AXUIElementCopyAttributeValue(app, kAXMainWindowAttribute as CFString, &win) == .success, let w = win,
+           CFGetTypeID(w) == AXUIElementGetTypeID() {
+            AXUIElementPerformAction(w as! AXUIElement, kAXRaiseAction as CFString)
+        }
+        for _ in 0..<15 where NSWorkspace.shared.frontmostApplication?.processIdentifier != pid {
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+    }
 
     /// With a target app, `open` may only bring that app forward.
     func isTargetApp(_ path: String) -> Bool {
@@ -909,7 +933,8 @@ public final class Executor {
             return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now(), observed: ["open": kind])
         }
         let t = clock.now()
-        if let err = performOpen(target, mode == .drive) { return fail(err) }
+        let raise = raiseOpenedApps && targetApp == nil
+        if let err = performOpen(target, mode == .drive || raise) { return fail(err) }
         // Background opens without bringing the app forward, so nothing says
         // where the next keys go: a `press cmd+l` straight after `open
         // "Safari"` came back as no_target_app, or went to the app used before.
@@ -930,6 +955,7 @@ public final class Executor {
            let app = NSRunningApplication(processIdentifier: pid), app.bundleURL?.path == path {
             observed["opened_app"] = app.localizedName
         }
+        if raise, case .app(let path) = target, let pid = runningPID(path) { bringForward(pid) }
         return ExecOutcome(ok: true, via: "workspace", postedAt: t, observed: observed)
     }
 
