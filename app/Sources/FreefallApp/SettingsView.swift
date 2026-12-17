@@ -487,6 +487,7 @@ struct SettingsView: View {
                     .font(T.callout).foregroundStyle(P.ink2)
             }
             SpeechRecognitionSection(state: state)
+            liveTalkSection
             Section(header: FormHeader("Spoken replies")) {
                 Toggle(isOn: $state.voiceOn) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -533,6 +534,50 @@ struct SettingsView: View {
             }
         }
         .onAppear { microphoneList = state.microphones.inputDevices() }
+    }
+
+    @ViewState var liveTalkDraft = KeychainDraft()
+
+    /// Live talk (beta): off by default; the address and token are for the user's own server.
+    var liveTalkSection: some View {
+        Section(header: FormHeader("Live talk (beta)")) {
+            Toggle(isOn: $state.liveTalkOn) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Live talk (beta)")
+                    Text("Talk naturally; a live voice model on your own server decides when you asked for something. The microphone stays on while live talk runs.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
+            }
+            LabeledContent("Server address") {
+                TextField("", text: $state.liveTalkURL, prompt: Text("wss://host/")).settingsField(230)
+                    .accessibilityLabel("Live talk server address")
+            }
+            if !state.liveTalkURL.isEmpty && state.liveTalkAddress == nil {
+                Text("Use a ws:// or wss:// address.").font(T.callout).foregroundStyle(P.ink2)
+            }
+            if KeychainStore.has(account: AppState.liveTalkTokenAccount) && !liveTalkDraft.replacing {
+                LabeledContent("Token saved in Keychain") {
+                    HStack(spacing: 8) {
+                        Button("Replace") { liveTalkDraft.beginReplacement() }
+                        Button("Remove") {
+                            KeychainStore.delete(account: AppState.liveTalkTokenAccount)
+                            liveTalkDraft = KeychainDraft()
+                        }
+                    }
+                }
+            } else {
+                LabeledContent("Token") {
+                    HStack(spacing: 8) {
+                        SecureField("", text: $liveTalkDraft.value, prompt: Text("Optional")).settingsField(170)
+                            .accessibilityLabel("Live talk token")
+                        Button("Save") {
+                            _ = liveTalkDraft.save(using: { KeychainStore.save($0, account: AppState.liveTalkTokenAccount) })
+                        }.disabled(!liveTalkDraft.canSave)
+                    }
+                }
+                if liveTalkDraft.saveFailed { Text("Could not save to Keychain. Try again.").foregroundStyle(.red) }
+            }
+        }
     }
 
     var voiceNote: String {

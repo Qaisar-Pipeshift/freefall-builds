@@ -1612,7 +1612,8 @@ public final class ClientSession {
         // own frame: a screen that changed since is not a reason to fail it
         // (public #938).
         let readsItsFrame: Bool = { if case .inspect = command { return true } else { return false } }()
-        if !readsItsFrame, let pt = command.point, history.isStale(seq: cmd.frame_seq, now: clock.now(), point: pt) {
+        if !readsItsFrame, cmd.live_ok != true, let pt = command.point,
+           history.isStale(seq: cmd.frame_seq, now: clock.now(), point: pt) {
             finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
             return
         }

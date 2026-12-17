@@ -122,6 +122,23 @@ def stale(cmd, frame, latest, now):
     return max(hi for _, hi in tiles.getextrema()) > 18
 
 
+LIVE_RADIUS = 64  # frame pixels
+
+
+def near_stale_spot(cmd, frame, spots, radius=LIVE_RADIUS):
+    """A point refused as stale_target, chosen again from a newer frame, is in
+    an area that keeps changing (a live terminal, a reply streaming in). A turn
+    takes seconds, so waiting for it to hold still never ends: a user's task
+    had 9 clicks refused and stopped after 20 turns (2026-12-18). The second
+    pick from a fresh frame is the evidence the target has not moved."""
+    p = target(cmd, frame)
+    if not p or p.get("x") is None or p.get("y") is None:
+        return False
+    return any(
+        d == p.get("display", 0) and abs(x - p["x"]) <= radius and abs(y - p["y"]) <= radius for x, y, d in spots
+    )
+
+
 def _reported_name(name: str) -> str:
     """A client's held-key name as the gate names it: mouse_left -> mouse,
     ctrl -> control, alt -> option, win -> cmd, rightctrl -> control. A name
@@ -311,7 +328,8 @@ class WireSink(Executor):
                 s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
             return res
         s.validate_mode(s.mode)
-        if stale(cmd, frame, s.ring.newest(), s.clock.now()):
+        live = getattr(cmd, "live_ok", False)
+        if not live and stale(cmd, frame, s.ring.newest(), s.clock.now()):
             return ExecResult(cmd, error="stale_target")
         if cmd.verb == "inspect":
             await s.emit("ink.draw", shape="rect", params=cmd.args, color="#4285ff", ttl_ms=1200)
@@ -324,6 +342,8 @@ class WireSink(Executor):
         )
         if point := target(cmd, frame):
             item["target"] = point
+        if live:
+            item["live_ok"] = True  # the client skips its own changed-area check too
         if cmd.verb == "copy":
             # The picture is cut from the frame the model looked at, so it is
             # exactly what it asked for and nothing the client did not send.
@@ -397,8 +417,9 @@ class WireSink(Executor):
 RECOVERY_HINTS = {
     "no_target_app": 'no app is receiving input yet. Write open "App name" for the app you need, or click '
     "inside one of its windows first; system-wide shortcuts such as Spotlight do not work here.",
-    "open_not_found": "no app or folder has that name on this computer. Use the exact app name, or do the job "
-    "in an app that is already open.",
+    "open_not_found": "no app or folder has that name on this computer. Speech often mishears app names: if one "
+    "of the closest installed apps below sounds like what the user said, open that one. Never open a different "
+    "app the user did not name; else do the job in an app that is already open.",
     "off_target_app": "this session is limited to one app, so another app or a folder cannot be opened. Do the "
     "task inside the shared app, or tell the user with say what you need them to share.",
     "background_no_click": "this app does not receive mouse clicks in Background mode, so nothing happened. Use press #N or "
@@ -453,6 +474,7 @@ class SessionBrain(Brain):
     recording: Recording | None = None
     _denied_why = ""
     _recoveries = 0
+    _stale_spots: tuple = ()  # (x, y, display) of points refused as stale_target in this run
     stops_on_refused_line = False  # _dispatch below stops or recovers on each line
 
     def __init__(self, *args, **kwargs):
@@ -460,6 +482,11 @@ class SessionBrain(Brain):
         if isinstance(self.executor, WireSink):
             self.executor.stopping = self._stopping
             self.executor.releasing = lambda: self._releasing
+
+    def _remember_stale(self, cmd, frame):
+        p = target(cmd, frame)
+        if p and p.get("x") is not None and p.get("y") is not None:
+            self._stale_spots = (*self._stale_spots[-7:], (p["x"], p["y"], p.get("display", 0)))
 
     async def _after_interrupt(self, start):
         ended = await super()._after_interrupt(start)
@@ -593,7 +620,15 @@ class SessionBrain(Brain):
         preview = await self._start_cmd(cmd, frame)
         try:
             scripted_blocked = getattr(self.executor, "scripted", False) and not s.scripted_ok(s.mode)
-            if not s.local and not scripted_blocked and stale(self._snap(cmd), frame, s.ring.newest(), s.clock.now()):
+            if near_stale_spot(cmd, frame, self._stale_spots):
+                cmd.live_ok = True
+            if (
+                not s.local
+                and not scripted_blocked
+                and not getattr(cmd, "live_ok", False)
+                and stale(self._snap(cmd), frame, s.ring.newest(), s.clock.now())
+            ):
+                self._remember_stale(cmd, frame)
                 # Already stale: plan again on a fresh frame, without a
                 # question to the user that could only be wasted (public #1844).
                 self._not_run(cmd)
@@ -651,13 +686,15 @@ class SessionBrain(Brain):
             self._refused_turn = True
             self.interrupt("command rejected")
             if error == "stale_target":
+                self._remember_stale(cmd, frame)
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
             elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:
                 # The client refused the line and posted nothing: tell the
                 # planner why and let it try another way on the next turn.
                 self._recoveries += 1
-                self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
+                detail = error.split(":", 1)[1].strip() if ":" in error else ""
+                self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}" + (f" {detail}." if detail else ""))
             else:
                 self.killswitch.trigger(why_stopped(cmd.verb, error, self._denied_why))
         elif cmd.verb == "note":

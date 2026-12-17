@@ -797,6 +797,18 @@ public final class Executor {
         return ApplicationNames.installed(name)
     }
 
+    /// Names of installed and running apps, for `open_not_found`'s suggestions. Replaceable in tests.
+    public var appNames: () -> [String] = {
+        let fm = FileManager.default
+        var names = Set(NSWorkspace.shared.runningApplications.compactMap { $0.activationPolicy == .regular ? $0.localizedName : nil })
+        for dir in OpenTarget.appDirectories(home: fm.homeDirectoryForCurrentUser.path) {
+            for f in (try? fm.contentsOfDirectory(atPath: dir)) ?? [] where f.lowercased().hasSuffix(".app") {
+                names.insert(String(f.dropLast(4)))
+            }
+        }
+        return names.sorted()
+    }
+
     /// Opens the app (NSWorkspace) or the folder (in Finder). `activate`:
     /// bring it forward (drive); background opens without taking focus.
     /// Returns an error string or nil. Replaceable in tests.
@@ -869,7 +881,12 @@ public final class Executor {
                 }
                 target = .link(url: url, browser: browser)
             } else {
-                guard let resolved = resolveOpen(name) else { return fail("open_not_found") }
+                guard let resolved = resolveOpen(name) else {
+                    // Speech mishears names ("hardr" for Herdr): name the closest
+                    // installed apps so the next turn opens the right one.
+                    let close = ApplicationNames.closest(name, among: appNames())
+                    return fail(close.isEmpty ? "open_not_found" : "open_not_found: closest installed apps: \(close.joined(separator: ", "))")
+                }
                 target = resolved
             }
         } catch let error as OpenTarget.LinkError {

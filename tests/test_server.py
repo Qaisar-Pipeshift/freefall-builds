@@ -703,3 +703,46 @@ def test_session_create_rejects_malformed_displays(display):
             await session.close()
 
     asyncio.run(run())
+
+
+def test_second_pick_of_a_live_area_skips_the_changed_area_check(monkeypatch):
+    # A user's Background task (2026-12-18): a click next to a live terminal was
+    # refused as stale_target 9 times, until the 20-turn limit. The same point,
+    # chosen again from a newer frame, now goes through, and the client is told
+    # to skip its own check; a point elsewhere still gets the check.
+    planner = FakeProvider(script=["click 2 3\n", "click 4 3\n", "click 90 90\n", 'done "sent"'])
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        async with client() as (ws, s):
+            await send(ws, "input.text.append", text="test")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == "click 2 3" and "live_ok" not in c
+            await ws.send(frame(18, "red"))
+            await send(ws, "media.frame.meta", seq=18, display=7)
+            await ack(ws, c, False)
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == "click 4 3" and c["live_ok"] is True
+            await ack(ws, c)
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == "click 90 90" and "live_ok" not in c
+            await ack(ws, c)
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            await ack(ws, c)
+            await until(ws, "task.updated", state="done")
+
+    asyncio.run(run())
+
+
+def test_near_stale_spot_is_per_display_and_bounded():
+    from freefall.commands import parse_line
+    from freefall.server.dispatch import near_stale_spot
+
+    class F:
+        meta = {"display": 1}
+
+    cmd = parse_line("click 300 737")
+    assert near_stale_spot(cmd, F, [(330, 737, 1)])
+    assert not near_stale_spot(cmd, F, [(330, 737, 2)])  # another display
+    assert not near_stale_spot(cmd, F, [(400, 737, 1)])  # 100 px away: another target
+    assert not near_stale_spot(parse_line("press return"), F, [(300, 737, 1)])  # no point

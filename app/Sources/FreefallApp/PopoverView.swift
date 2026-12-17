@@ -247,9 +247,28 @@ struct PopoverView: View {
         }
     }
 
+    /// Live talk (beta): a live voice model on the user's own server. Started
+    /// only here; the mic is open while it shows Live.
+    var liveTalkRow: some View {
+        HStack(spacing: 8) {
+            Circle().fill(state.liveTalkActive ? P.canopy : P.ink3).frame(width: 6, height: 6)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(state.liveTalkActive ? "Live" : "Live talk (beta)").font(T.label).foregroundStyle(P.ink)
+                Text(state.liveTalkActive ? (state.liveTalkDetail ?? "Listening") : "Talk naturally, no keys")
+                    .font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
+            }
+            Spacer()
+            Button(state.liveTalkActive ? "Stop live talk" : "Start live talk") { state.toggleLiveTalk() }
+                .controlSize(.small)
+                .disabled(!state.liveTalkActive && state.liveTalkAddress == nil)
+                .accessibilityHint("Opens the microphone and streams it to your live talk server")
+        }
+    }
+
     var mode: some View {
         VStack(alignment: .leading, spacing: 7) {
             if state.liveAllowed || state.live { liveToggle.padding(.bottom, 3) }
+            if state.liveTalkOn || state.liveTalkActive { liveTalkRow.padding(.bottom, 3) }
             ModeSegments(mode: $state.mode, driveAllowed: $state.driveConsent)
             Text(BrainLaunch.provider(named: state.provider).scripted && state.mode != .guide
                  ? "The Demo model always runs as a dry run (or Guide): it plans and clicks nothing."

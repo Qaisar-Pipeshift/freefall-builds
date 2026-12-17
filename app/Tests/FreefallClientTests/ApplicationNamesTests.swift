@@ -163,3 +163,31 @@ import Testing
         }
     }
 }
+
+@Suite struct ClosestAppNameTests {
+    // A user said "open hardr" (2026-12-18): the planner guessed another app.
+    @Test func misheardNamesFindTheInstalledApp() {
+        let apps = ["Herdr", "Claude", "Safari", "Slack", "Visual Studio Code", "Notes"]
+        #expect(ApplicationNames.closest("hardr", among: apps) == ["Herdr"])
+        #expect(ApplicationNames.closest("Herder", among: apps) == ["Herdr"])
+        #expect(ApplicationNames.closest("slak", among: apps) == ["Slack"])
+        #expect(ApplicationNames.closest("visual studio", among: apps) == ["Visual Studio Code"])
+    }
+
+    @Test func unrelatedNamesSuggestNothing() {
+        let apps = ["Herdr", "Claude", "Safari"]
+        #expect(ApplicationNames.closest("Photoshop", among: apps).isEmpty)
+        #expect(ApplicationNames.closest("x", among: apps).isEmpty)
+        #expect(ApplicationNames.closest("", among: []).isEmpty)
+    }
+
+    @Test func openNamesTheClosestAppsWhenNothingMatches() {
+        let e = Executor(mode: .background, poster: RecordingPoster())
+        e.resolveOpen = { _ in nil }
+        e.appNames = { ["Herdr", "Claude"] }
+        let out = e.open("hardr")
+        #expect(!out.ok && out.error == "open_not_found: closest installed apps: Herdr")
+        e.appNames = { ["Claude"] }
+        #expect(e.open("hardr").error == "open_not_found")
+    }
+}
