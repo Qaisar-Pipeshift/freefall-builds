@@ -1630,8 +1630,10 @@ class SafetyGate:
         confirmations: bool = True,
         platform: str | None = None,
         fast_path: bool = True,
+        model_only_risky: bool = False,
     ):
         self.fast_path = fast_path
+        self.model_only_risky = model_only_risky
         # The client's OS (session.create); None: the brain's own OS.
         self.platform = resolve_platform(platform)
         self.decider = decider
@@ -1956,6 +1958,10 @@ class SafetyGate:
             why = self.fast_allow(cmd, held) if allow_fast else None
             if why is not None:
                 return Verdict("allow", f"fast path: {why}", None, 0.0, "fast path", fast=True)
+            if self.model_only_risky and self.decider is not None:
+                skip = await self.no_risk_words(cmd, context, under, targets, held, app)
+                if skip is not None:
+                    return Verdict("allow", "word rules: no send, delete, payment or credential risk", skip, 0.0, "word rules")
             score, ms, backend = await self.risk(cmd, frame, context, under, targets)
             floor = self.floor(cmd, under, targets)
             if not floor and presses_focus(cmd) and not command_element(cmd) and not targets and not under:
@@ -1993,6 +1999,29 @@ class SafetyGate:
             else:
                 v = Verdict("allow", "", score, ms, backend)
         return v or Verdict("allow")
+
+    async def no_risk_words(
+        self, cmd: Command, context: str, under: str, targets: Sequence[dict], held: Iterable[str], app: str | None
+    ) -> float | None:
+        """`model_only_risky`: the offline word score when it is below the
+        threshold and nothing else in assess() would ask (no name floor, no
+        Return or Space into an unknown or sending focus, no Tab-then-press
+        text); else None, and the model checks the line as before. The word
+        rules read the task too when the target is unknown (a pixel click), so
+        any click in a send, delete or pay task still goes to the model."""
+        if self.floor(cmd, under, targets) or presses_focus(cmd) or presses_return(cmd):
+            return None
+        if cmd.verb in TEXT_VERBS and _tab_then_press(cmd.args["text"]):
+            return None
+        what = self._describe(cmd, under, targets)
+        target = f"\nTarget element (untrusted app text): {what}" if what else ""
+        action = f"Proposed action: {cmd.raw}{target}"
+        text = f"{action}\n{context}".strip()
+        question = q.risk(self.levels)
+        answers = await self.fallback.decide([question], text=text if not what or is_focus_key(cmd) else action)
+        a = risk_answer(answers, question.name)
+        score = normalized_score(a, self.levels) if a is not None else None
+        return score if score is not None and score < self.threshold else None
 
     async def check(self, cmd: Command, frame: Frame | None = None, context: str = "") -> Verdict:
         return await self.finalize(cmd, await self.assess(cmd, frame, context))

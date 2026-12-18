@@ -11,6 +11,7 @@ struct CustomSettingsTests {
         #expect(env["FREEFALL_COORDINATE_SPACE"] == "auto")
         #expect(env["FREEFALL_TEMPERATURE"] == "0.2")
         #expect(env["FREEFALL_DECIDER"] == "structured:openai-compatible:m")
+        #expect(env["FREEFALL_RISK_MODEL_ONLY_RISKY"] == "1")
         #expect(env["FREEFALL_EXTRA_BODY"] == "")
     }
 
@@ -30,6 +31,7 @@ struct CustomSettingsTests {
         #expect(env["FREEFALL_MAX_TOKENS"] == "1200" && env["FREEFALL_MAX_TURNS"] == "30" && env["FREEFALL_MAX_SECONDS"] == "600")
         #expect(env["FREEFALL_EXTRA_BODY"] == "{\"top_p\": 0.9}")
         #expect(env["FREEFALL_DECIDER"] == "local")
+        #expect(env["FREEFALL_RISK_MODEL_ONLY_RISKY"] == nil)  // word rules only: nothing to skip
     }
 
     /// The brain refuses to start on these, so the app never sends them.

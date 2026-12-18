@@ -174,6 +174,11 @@ public struct CustomSettings: Codable, Equatable, Sendable {
             // every click of a "send" or "delete" task. A server far away
             // gets the time; an answer usually takes half a second.
             env["FREEFALL_RISK_TIMEOUT_S"] = "8"
+            // The model checks only what the word rules find risky (send,
+            // delete, pay, credentials); plain clicks, opens and scrolls skip
+            // its ~1 s round trip (owner decision, 2026-12-18). Names like Send or
+            // Delete still ask, whatever the score.
+            env["FREEFALL_RISK_MODEL_ONLY_RISKY"] = "1"
         }
         return env
     }

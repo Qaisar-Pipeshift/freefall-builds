@@ -98,6 +98,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "risk_threshold",
         "risk_timeout_s",
         "risk_fast_path",
+        "risk_model_only_risky",
         "confirmations",
         "drive_allowed",
         "pointer",
@@ -276,6 +277,13 @@ class Config:
     # skips the decider call; pixel lines never do (docs/safety.md layer 4).
     # False: every mutating command waits for the decider.
     risk_fast_path: bool = True
+    # The model check (layer 3) only where the offline word rules see a send,
+    # delete, payment or credential risk: plain clicks, opens, scrolls and
+    # typing in an ordinary task go without it (~1 s saved each on a remote
+    # model). Rules 1-2 and the name floor still ask as before, and a pixel
+    # click in a send or pay task still goes to the model. Off: every
+    # mutating command waits for the model.
+    risk_model_only_risky: bool = False
     # Ask before irreversible, high-risk actions (send, delete, pay,
     # credentials). False: ask only before quit and close shortcuts; deny
     # rules still apply. Only the app
