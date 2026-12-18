@@ -6,7 +6,7 @@ on:
     branches: [own-endpoints]
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write   # the release step below; nothing else writes
 concurrency:
   group: mac-${{ github.ref }}
   cancel-in-progress: true
@@ -76,3 +76,12 @@ jobs:
           name: Freefall
           path: out/Freefall.zip
           retention-days: 30
+      # A fixed public address for curl, no login: .../releases/latest/download/Freefall.zip (+ .sha256).
+      - name: release
+        if: github.ref == 'refs/heads/own-endpoints'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd out && shasum -a 256 Freefall.zip > Freefall.zip.sha256)
+          gh release create "build-${{ github.run_id }}" out/Freefall.zip out/Freefall.zip.sha256 --latest --target "${{ github.sha }}" \
+            --title "Freefall build ${{ github.run_id }}" --notes "Signed macOS build from Actions run ${{ github.run_id }}. Freefall.zip.sha256 holds its checksum."
