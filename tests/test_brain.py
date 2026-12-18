@@ -697,3 +697,15 @@ def test_paging_key_under_held_modifier_is_not_treated_as_bare_paging_key():
     result = asyncio.run(brain.run("run the held shortcut"))
     assert result.status == "done" and len(provider.calls) == 2
     assert "No visible screen change" not in provider.calls[1]["messages"][1].content
+
+
+def test_the_same_open_three_turns_running_stops_even_when_pixels_move():
+    """A user's Background task opened Chrome 20 times (2026-12-18): the app
+    stayed behind the user's windows, and each open moved a few pixels (a Dock
+    bounce), so the screen-change exception kept the repeat guard off."""
+    brain, provider, _, _ = _live('open "Google Chrome"\n', background=True)
+    _screen_moves_after_each_action(brain)
+    result = asyncio.run(brain.run("open Chrome and copy the code from the tab"))
+    assert result.status == "stuck" and result.turns == 3
+    told = provider.calls[2]["messages"][1].content
+    assert "same open as last turn" in told and "Background mode" in told and "Bring apps Freefall opens" in told

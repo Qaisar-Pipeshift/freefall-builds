@@ -180,6 +180,15 @@ def _types_text(acts: list[str]) -> bool:
     return any(VERB_ALIASES.get(v, v) in ("type", "el_type") for v in verbs)
 
 
+def _only_opens(acts: list[str]) -> bool:
+    """True when every action line of a turn is `open "..."`. Opening an app
+    that is already open changes a few pixels (a Dock bounce) without any
+    progress: a user's task opened Chrome 20 times in Background, where it
+    stayed behind the other windows (2026-12-18)."""
+    verbs = [a.split(maxsplit=1)[0].lower() for a in acts if a.strip()]
+    return bool(verbs) and all(v == "open" for v in verbs)
+
+
 MAX_INSPECTS_PER_TURN = 2
 
 
@@ -2130,7 +2139,7 @@ class Brain:
         # the same clock reading as the turn's start where the clock is coarse.
         moved = changes0 is not None and getattr(self.ring, "changes", changes0) > changes0
         # Retyping the same text changes the screen each time (a field that appends): no progress.
-        if acts == self._prev_actions and (not moved or _types_text(acts)):
+        if acts == self._prev_actions and (not moved or _types_text(acts) or _only_opens(acts)):
             self._repeat_streak += 1
         else:
             self._repeat_streak = 0
@@ -2139,7 +2148,19 @@ class Brain:
             result.status = "stuck"
             result.error = ("skipped a third attempt at the same actions: " + "; ".join(self._repeat_blocked))[:300]
             return True
-        if self._repeat_streak == 1:
+        if self._repeat_streak == 1 and _only_opens(acts):
+            behind = (
+                " In Background mode an app you open stays behind the user's windows, so the screenshot does not "
+                "show it. Do not open it again: say that it needs to be in front (the user can switch to Drive, "
+                "or turn on Settings > What the model sees > Bring apps Freefall opens to the front)."
+                if self.cfg.background
+                else ""
+            )
+            self.feedback.append(
+                "You wrote the same open as last turn: " + "; ".join(acts) + ". The app is already open." + behind
+                + " The same open again will be skipped."
+            )
+        elif self._repeat_streak == 1:
             self.feedback.append(
                 "You wrote exactly the same actions as last turn: " + "; ".join(acts) + ". They did not finish "
                 "the task. Do something different, or say what is blocking you. The same actions again will be "
