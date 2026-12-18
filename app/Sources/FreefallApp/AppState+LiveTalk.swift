@@ -74,10 +74,16 @@ extension AppState {
     /// transcribes it and starts the task). Without a brain or audio, the
     /// server's short title is asked instead.
     func sendLiveTalkClip(_ pcm: Data, title: String) {
+        // As push to talk starts: a borrowed dry run ends, and a Stop or Escape
+        // pressed for an earlier task no longer blocks input. Without this every
+        // command of a live talk task came back mode_unavailable after any Stop
+        // (user report 2026-12-18: open failed on step 1).
+        leaveDryRun()
         guard let s = session, !pcm.isEmpty else {
             if !title.isEmpty { ask(title) }
             return
         }
+        s.resumeInput()
         s.beginTalk()
         let piece = LiveTalkURL.sampleRate / 10 * 2  // 100 ms of 16-bit samples, like the microphone sends
         var i = pcm.startIndex
