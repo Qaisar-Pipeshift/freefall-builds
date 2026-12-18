@@ -446,3 +446,14 @@ def test_an_opened_apps_name_never_changes_the_shared_app_or_the_excluded_apps(m
     opened = [r for r in results if r.command.verb == "open"]
     assert len(opened) == 1 and opened[0].error is None
     assert opened[0].opened_app == ("Other" if mode == "drive" else None)
+
+
+def test_a_misheard_app_name_does_not_end_a_drive_task():
+    from freefall.server.dispatch import recoverable
+
+    hint = recoverable("open_not_found: closest installed apps: Herdr", "drive")
+    assert hint is not None and "closest installed apps" in hint
+    # Every other refusal still ends a Drive task: input may have been posted.
+    for error in ("stale_target", "no_target_app", "background_no_click", "off_target_app"):
+        assert recoverable(error, "drive") is None, error
+    assert recoverable("open_not_found", "guide") is None

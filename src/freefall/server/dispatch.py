@@ -444,11 +444,21 @@ def _cmd_serial(cmd_id) -> int:
     return 0
 
 
+# Refusals that posted nothing at all, so even Drive (real pointer and
+# keyboard) may go on: a misheard app name ("open Harder" when the user said
+# Herdr) ended a Drive task at once, with the right name in the error
+# (2026-12-18).
+RECOVERABLE_IN_DRIVE = frozenset({"open_not_found"})
+
+
 def recoverable(error, mode):
     """The planner hint for a client refusal it may recover from, else None."""
-    if not isinstance(error, str) or mode not in ("background", "dry-run"):
+    if not isinstance(error, str):
         return None
-    return RECOVERY_HINTS.get(error.split(":")[0].strip())
+    code = error.split(":")[0].strip()
+    if mode not in ("background", "dry-run") and not (mode == "drive" and code in RECOVERABLE_IN_DRIVE):
+        return None
+    return RECOVERY_HINTS.get(code)
 
 
 def client_to_session(at, frame):
