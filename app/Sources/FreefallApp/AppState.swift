@@ -1261,7 +1261,7 @@ final class AppState: ObservableObject {
         cfg.drawingsVisible = drawingsVisible
         overlay.drawing.setVisibleToModel(drawingsVisible)
         cfg.speakLive = liveVoice
-        cfg.speech = speechSettings
+        cfg.speech = liveTalkServerVoice ? nil : speechSettings  // a live talk server voice keeps Freefall quiet across reconnects
         // Read only when the cloud voice is picked; it stays in this process.
         cfg.speechKey = { [weak self] in self?.speechKey() }
         // Push to talk's last path: Apple's speech, on this Mac only.

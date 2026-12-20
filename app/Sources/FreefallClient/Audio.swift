@@ -147,7 +147,8 @@ public protocol MicrophoneStreaming: AnyObject {
 /// Microphone -> 24 kHz mono PCM16 chunks. Starting it opens the mic (and may
 /// prompt for permission); nothing starts it until the user holds the talk key.
 public final class MicStreamer: MicrophoneStreaming {
-    let engine = AVAudioEngine()
+    /// Replaced once when the live talk voice kept it from starting (see start()).
+    var engine = AVAudioEngine()
     var converter: PCMConverter?
     var chunker = PCMChunker()
     public var onChunk: ((Data) -> Void)?
@@ -165,6 +166,25 @@ public final class MicStreamer: MicrophoneStreaming {
 
     public func start() throws {
         guard !running else { return }
+        if voiceProcessing {
+            do {
+                try startEngine(voice: true)
+            } catch {
+                // The voice player on the microphone's engine kept it from
+                // starting (live talk: "Microphone unavailable", 2026-12-20).
+                // Start the microphone exactly as before; the server's voice
+                // then plays on an engine of its own.
+                engine = AVAudioEngine()
+                voiceFormat = nil
+                try startEngine(voice: false)
+            }
+        } else {
+            try startEngine(voice: false)
+        }
+        voiceLock.withLock { running = true }
+    }
+
+    private func startEngine(voice: Bool) throws {
         let input = engine.inputNode
         if var id = deviceID, let unit = input.audioUnit {
             // A device that vanished since Settings listed it: keep the default.
@@ -173,13 +193,21 @@ public final class MicStreamer: MicrophoneStreaming {
         }
         // Before the formats are read: voice processing changes them. A Mac that
         // refuses it keeps the plain microphone.
-        if voiceProcessing { try? input.setVoiceProcessingEnabled(true) }
+        if voiceProcessing {
+            try? input.setVoiceProcessingEnabled(true)
+            // Voice processing turns other audio down, which includes a server
+            // voice on its own engine (the fallback below): keep that to the least.
+            if input.isVoiceProcessingEnabled {
+                input.voiceProcessingOtherAudioDuckingConfiguration =
+                    AVAudioVoiceProcessingOtherAudioDuckingConfiguration(enableAdvancedDucking: false, duckingLevel: .min)
+            }
+        }
         let fmt = Self.tapFormat(hardware: input.inputFormat(forBus: 0), node: input.outputFormat(forBus: 0))
         converter = PCMConverter(from: fmt)
         input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in self?.handle(buf) }
         // Live talk: the server's voice plays through this same engine, so the
         // echo canceller knows it and removes it from the microphone.
-        if voiceProcessing { attachVoice(rate: Self.voiceRateDefault) }
+        if voice { attachVoice(rate: Self.voiceRateDefault) }
         do {
             try engine.start()
         } catch {
@@ -188,7 +216,6 @@ public final class MicStreamer: MicrophoneStreaming {
             input.removeTap(onBus: 0)
             throw error
         }
-        voiceLock.withLock { running = true }
     }
 
     // MARK: Server voice (live talk)
@@ -197,6 +224,26 @@ public final class MicStreamer: MicrophoneStreaming {
     private let voicePlayer = AVAudioPlayerNode()
     private var voiceFormat: AVAudioFormat?
     private let voiceLock = NSLock()
+
+    /// The voice's own engine (no microphone), only when the microphone's engine could not carry it.
+    private var outEngine: AVAudioEngine?
+    private let outPlayer = AVAudioPlayerNode()
+    private var outFormat: AVAudioFormat?
+
+    /// Under voiceLock. The separate player, started on first use; nil when it cannot start.
+    private func separatePlayer(rate: Int) -> AVAudioFormat? {
+        if let f = outFormat, Int(f.sampleRate) == rate, outEngine?.isRunning == true { return f }
+        guard let f = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(rate), channels: 1, interleaved: false) else { return nil }
+        let e = outEngine ?? AVAudioEngine()
+        if outEngine == nil { e.attach(outPlayer) } else { e.disconnectNodeOutput(outPlayer) }
+        e.connect(outPlayer, to: e.mainMixerNode, format: f)
+        outEngine = e
+        outFormat = f
+        if !e.isRunning {
+            do { try e.start() } catch { return nil }
+        }
+        return f
+    }
 
     /// Called with voiceLock free: before the engine starts, or under the lock by playVoice.
     private func attachVoice(rate: Int) {
@@ -221,6 +268,10 @@ public final class MicStreamer: MicrophoneStreaming {
         voiceLock.withLock {
             running = false
             if voiceFormat != nil { voicePlayer.stop() }
+            if let e = outEngine {
+                outPlayer.stop()
+                e.stop()
+            }
         }
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
@@ -239,18 +290,28 @@ public final class MicStreamer: MicrophoneStreaming {
 extension MicStreamer: LiveVoicePlaying {
     public func playVoice(_ pcm: Data, rate: Int) {
         voiceLock.withLock {
-            guard running, let current = voiceFormat else { return }  // push to talk, or stopped
-            if Int(current.sampleRate) != rate { attachVoice(rate: rate) }
-            guard let f = voiceFormat, let buf = Self.floatBuffer(pcm, format: f) else { return }
-            voicePlayer.scheduleBuffer(buf, completionHandler: nil)
-            if !voicePlayer.isPlaying { voicePlayer.play() }
+            guard running, voiceProcessing else { return }  // push to talk, or stopped
+            let player: AVAudioPlayerNode
+            let format: AVAudioFormat
+            if let current = voiceFormat {
+                if Int(current.sampleRate) != rate { attachVoice(rate: rate) }
+                guard let f = voiceFormat else { return }
+                (player, format) = (voicePlayer, f)
+            } else {
+                guard let f = separatePlayer(rate: rate) else { return }
+                (player, format) = (outPlayer, f)
+            }
+            guard let buf = Self.floatBuffer(pcm, format: format) else { return }
+            player.scheduleBuffer(buf, completionHandler: nil)
+            if !player.isPlaying { player.play() }
         }
     }
 
     public func flushVoice() {
         voiceLock.withLock {
-            guard voiceFormat != nil else { return }
-            voicePlayer.stop()  // drops every scheduled buffer
+            // stop() drops every scheduled buffer
+            if voiceFormat != nil { voicePlayer.stop() }
+            if outEngine != nil { outPlayer.stop() }
         }
     }
 

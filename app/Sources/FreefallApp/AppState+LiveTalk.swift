@@ -70,6 +70,8 @@ extension AppState {
             liveTalkDetail = nil
             liveTalkVoice = nil
             overlay.model.showError("Microphone unavailable")
+            notify(CompanionNotice(short: "Microphone unavailable",
+                                   full: "Live talk could not start the microphone: \(error.localizedDescription)"), state: .error)
             return
         }
         overlay.model.set(state: .listening)
