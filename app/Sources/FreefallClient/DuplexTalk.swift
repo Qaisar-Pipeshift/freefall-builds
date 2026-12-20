@@ -11,6 +11,8 @@ import UniformTypeIdentifiers
 public protocol LiveTalkSession: AnyObject {
     var onReady: (() -> Void)? { get set }
     var onVoice: (() -> Void)? { get set }
+    /// A request as text (a relay without the app's speech-to-text); duplex sessions send audio (`onClip`).
+    var onRequest: ((String) -> Void)? { get set }
     var onClip: ((Data, String) -> Void)? { get set }
     var onStopped: ((LiveTalkStop) -> Void)? { get set }
     var isRunning: Bool { get }
@@ -209,6 +211,7 @@ public final class DuplexTalk: LiveTalkSession, @unchecked Sendable {
 
     public var onReady: (() -> Void)?
     public var onVoice: (() -> Void)?
+    public var onRequest: ((String) -> Void)?  // unused: every turn goes as audio (onClip)
     public var onClip: ((Data, String) -> Void)?
     public var onStopped: ((LiveTalkStop) -> Void)?
     /// Diagnostics for the app's log (when, never what).
