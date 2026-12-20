@@ -138,7 +138,8 @@ for front in (False, True):
     m = re.search(r"global \D*([\d.]+)\D+([\d.]+)", frame)
     k = 100 / float(m.group(1)) if m else 1.0
     got.clear()
-    out = run(CLIENT, "act", "--mode", "background", f"scroll {gx * k:.0f} {gy * k:.0f} 0 400")
+    # As in a real Background task: the app worked in is the one opened (it stays behind), then scrolled.
+    out = run(CLIENT, "act", "--mode", "background", 'open "Google Chrome"', f"scroll {gx * k:.0f} {gy * k:.0f} 0 400")
     y_after = wait("scrolled", 3)
     ok = y_after is not None and float(y_after) > 0
     moved += ok

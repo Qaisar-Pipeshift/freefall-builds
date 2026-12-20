@@ -151,6 +151,16 @@ public final class Executor {
     /// The process instance is still the one running under its pid.
     public var targetAlive: (ProcessIdentity) -> Bool = { ProcessIdentity.stillBound($0, current: ProcessIdentity.of($0.pid)) }
 
+    /// One of `pid`'s normal windows on screen contains `p` (whatever covers it).
+    static func window(of pid: pid_t, contains p: CGPoint) -> Bool {
+        guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return false }
+        return info.contains { w in
+            guard (w[kCGWindowOwnerPID as String] as? pid_t) == pid, (w[kCGWindowLayer as String] as? Int) == 0,
+                  let b = w[kCGWindowBounds as String] as? [String: CGFloat] else { return false }
+            return CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0).contains(p)
+        }
+    }
+
     func keyTarget() -> ProcessIdentity? {
         if let bound = boundTarget() { return bound }
         return targetApp.flatMap { Apps.find($0)?.processIdentifier }.flatMap { ProcessIdentity.of($0) }
@@ -452,7 +462,17 @@ public final class Executor {
             break
         }
 
-        guard let pid = targetPID(at: cursor) else { return fail("no_target_app") }
+        let pid: pid_t
+        if case .scroll = cmd, mode == .background, targetApp == nil, elementPID == nil, let last = lastPID, let p = cursor,
+           Self.window(of: last, contains: p) {
+            // Background: a scroll goes where the keys go (the app last opened or clicked), aimed at its own
+            // window, even where another window covers that spot. By the app under the point, it scrolled the
+            // user's front app and the page never moved (2026-12-20 lyrics run; CI ci-bg.py "behind").
+            pid = last
+        } else {
+            guard let t = targetPID(at: cursor) else { return fail("no_target_app") }
+            pid = t
+        }
         if !held.isEmpty && lastPID != pid {
             releaseAll()
             return fail("target_changed")
