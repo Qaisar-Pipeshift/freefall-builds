@@ -597,6 +597,9 @@ class Brain:
         returned by `unread_steers` and run as the next task."""
         self._steers_unread.append(" ".join(text.split())[:500])
         self._log("steer")
+        # Act on it now: a long wait or a slow plan must not hold the user's words (2026-12-21: three 10 s waits
+        # passed before "open Slack" was read). Not a takeover: no waiting for the keyboard to rest.
+        self.interrupt("spoken")
 
     def unread_steers(self) -> list[str]:
         """What the user said that no prompt read (the run ended first)."""

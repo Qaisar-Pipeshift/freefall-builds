@@ -171,6 +171,7 @@ public final class MicStreamer: MicrophoneStreaming {
                 try startEngine(voice: true)
                 echoCancelsVoice = voiceFormat != nil
             } catch {
+                voiceProblem = "\((error as NSError).domain) \((error as NSError).code): \(error.localizedDescription)"
                 // The voice player on the microphone's engine kept it from
                 // starting (live talk: "Microphone unavailable", 2026-12-20).
                 // Start the microphone exactly as before; the server's voice
@@ -226,6 +227,7 @@ public final class MicStreamer: MicrophoneStreaming {
     static let voiceRateDefault = 24_000
     /// Live talk: the server's voice plays through this engine, where echo cancelling hears it.
     public private(set) var echoCancelsVoice = false
+    public private(set) var voiceProblem: String?
     private let voicePlayer = AVAudioPlayerNode()
     private var voiceFormat: AVAudioFormat?
     private let voiceLock = NSLock()

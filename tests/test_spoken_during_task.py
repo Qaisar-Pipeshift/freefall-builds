@@ -64,11 +64,15 @@ class _Fake:
     def _log(self, kind, **_):
         self.logs.append(kind)
 
+    def interrupt(self, reason="user input", **_):
+        self.logs.append(("interrupt", reason))
+
 
 def test_steer_is_read_next_turn_and_a_separate_request_is_queued():
     b = _Fake()
     Brain.steer(b, "  also   open my calendar ")
-    assert b._steers_unread == ["also open my calendar"]  # read by the next prompt; nothing is interrupted
+    assert b._steers_unread == ["also open my calendar"]  # read by the next prompt
+    assert ("interrupt", "spoken") in b.logs  # at once: a long wait does not hold the user's words
     assert Brain.unread_steers(b) == ["also open my calendar"] and b._steers_unread == []
 
     class _Tasks:

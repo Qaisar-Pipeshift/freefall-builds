@@ -614,7 +614,8 @@ public final class DuplexTalk: LiveTalkSession, @unchecked Sendable {
                 return !ready
             }
             if first {
-                onLog?("live talk: session ready, voice " + ((player?.echoCancelsVoice ?? false) ? "echo-cancelled" : "outside echo cancelling"))
+                onLog?("live talk: session ready, voice " + ((player?.echoCancelsVoice ?? false) ? "echo-cancelled" : "outside echo cancelling")
+                       + (player?.voiceProblem.map { " (\($0))" } ?? ""))
                 DispatchQueue.main.async { [weak self] in
                     self?.onReady?()
                     if self?.player != nil { self?.onVoice?() }

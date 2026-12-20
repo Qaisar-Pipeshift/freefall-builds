@@ -255,6 +255,12 @@ public protocol LiveVoicePlaying: AnyObject {
     func flushVoice()
     /// The voice plays where the microphone's echo cancelling hears it (false: on a separate engine).
     var echoCancelsVoice: Bool { get }
+    /// Why the voice could not play through echo cancelling (the system's error), if it could not.
+    var voiceProblem: String? { get }
+}
+
+public extension LiveVoicePlaying {
+    var voiceProblem: String? { nil }
 }
 
 // MARK: - LiveTalk
