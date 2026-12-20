@@ -732,7 +732,8 @@ class Session:
                 # (it would be refused as busy, an error each time the user speaks); "stop" was handled above.
                 return
             if not self.guard_tripped():
-                await self.start(text, user=True, live_talk=live_talk)  # spoken by the user
+                # spoken by the user; the flag only when set, so start's other callers and stand-ins see no change
+                await self.start(text, user=True, **({"live_talk": True} if live_talk else {}))
         except MissingSTTKey as exc:
             await self.audio_error(
                 _fit(
