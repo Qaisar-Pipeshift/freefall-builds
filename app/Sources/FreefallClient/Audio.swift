@@ -259,6 +259,8 @@ public final class MicStreamer: MicrophoneStreaming {
         if !e.isRunning {
             do { try e.start() } catch {
                 outFailedAt = ProcessInfo.processInfo.systemUptime
+                let ns = error as NSError
+                voiceProblem = "voice engine \(ns.domain) \(ns.code): \(error.localizedDescription)"  // shown, never silent
                 return nil
             }
         }

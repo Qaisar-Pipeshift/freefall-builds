@@ -536,6 +536,12 @@ public final class DuplexTalk: LiveTalkSession, @unchecked Sendable {
                 let screen = t - lastFrameAt < Self.frameMaxAge ? "screen ✓" : "no screen"
                 let echoNote = (player?.echoCancelsVoice ?? true) ? "" : " · headphones advised"
                 let slow = inFlight >= Self.maxSendsForFrames ? " · slow link" : ""
+                if let problem = player?.voiceProblem, problem.hasPrefix("voice engine") {
+                    // The voice cannot play at all: say so in the popover instead of a silent model.
+                    let s = "\(doing) · can't play the voice (\(problem.prefix(60)))"
+                    if s != lastStatus { lastStatus = s; line = s }
+                    return (q, old, t - lastActivity >= idleTimeout, line)
+                }
                 let s = "\(doing) · \(screen)\(slow)\(echoNote)"
                 if s != lastStatus { lastStatus = s; line = s }
             }
