@@ -447,6 +447,8 @@ final class AppState: ObservableObject {
     /// The live talk server speaks with its own voice: Freefall's voice stays
     /// quiet until the session ends, so the two never talk over each other.
     var liveTalkServerVoice = false
+    /// Live talk with Freefall's own brain is running: its voice is on whatever Settings say (it is the conversation).
+    var liveTalkLocal = false
 
     /// The Live model's voice plays only with Speak replies on (opt-in, off by
     /// default) and never in a quiet session.
@@ -474,7 +476,9 @@ final class AppState: ObservableObject {
     /// The running session keeps its engine; swap it for the new settings.
     func speechChanged() {
         session?.speakLive = liveVoice
-        session?.setSpeech(liveTalkServerVoice ? nil : speechSettings, key: speechKey)
+        var voice = speechSettings
+        if liveTalkLocal { voice.enabled = true }
+        session?.setSpeech(liveTalkServerVoice ? nil : voice, key: speechKey)
     }
 
     /// "Play a test reply" (onboarding and Settings > Voice): one fixed line in
@@ -1261,7 +1265,9 @@ final class AppState: ObservableObject {
         cfg.drawingsVisible = drawingsVisible
         overlay.drawing.setVisibleToModel(drawingsVisible)
         cfg.speakLive = liveVoice
-        cfg.speech = liveTalkServerVoice ? nil : speechSettings  // a live talk server voice keeps Freefall quiet across reconnects
+        var voice = speechSettings
+        if liveTalkLocal { voice.enabled = true }
+        cfg.speech = liveTalkServerVoice ? nil : voice  // a live talk server voice keeps Freefall quiet across reconnects
         // Read only when the cloud voice is picked; it stays in this process.
         cfg.speechKey = { [weak self] in self?.speechKey() }
         // Push to talk's last path: Apple's speech, on this Mac only.

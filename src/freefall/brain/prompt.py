@@ -150,6 +150,16 @@ LIVE_TALK_HINT = (
     'is already done) write only done "nothing to do" and no other line: no answer card, no say, no typing. Never '
     "type a reply to the user into any app."
 )
+# Live talk with Freefall's own brain (no voice model): the planner is the voice the user hears, so it answers aloud
+# itself (say lines are spoken by the app as each arrives) and acts in the same turn: what is said matches what is done.
+LIVE_CONVERSE_HINT = (
+    "Live talk: this request is a sentence the user just said aloud in a live voice conversation with you, and you "
+    'are the voice they hear. Start with one short say "..." line: a few words that answer a question, reply to small '
+    "talk, or say what you are about to do. If they asked for something to be done on this computer, then do it, and "
+    'finish with done "..." in one short spoken sentence saying what is now done. Never use an answer card, and never '
+    'type a reply into any app. If the words were not meant for you (said to someone else, thinking aloud), write only '
+    'done "nothing to do".'
+)
 # The user spoke (push to talk or live talk) while a planned task runs: the running plan gets it, not "busy".
 STEER_NOTE = (
     'The user just said, while you work on this task: "{text}". If it changes, corrects or adds to this task, follow '

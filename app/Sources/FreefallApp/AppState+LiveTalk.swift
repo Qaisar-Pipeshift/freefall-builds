@@ -20,8 +20,10 @@ extension AppState {
         guard liveTalkOn, liveTalk == nil else { return }
         // A vLLM-Omni realtime address (…/v1/realtime) is a duplex model spoken to
         // directly; any other address is a Live talk relay (…/live).
-        guard let base = liveTalkAddress,
-              let url = LiveTalkURL.isDuplex(base) ? LiveTalkURL.duplexEndpoint(base) : LiveTalkURL.endpoint(base) else {
+        // No address: live talk with Freefall's own brain (it listens, talks and acts). An address is a voice
+        // model server: vLLM-Omni realtime (…/v1/realtime) or a Live talk relay (…/live).
+        let local = liveTalkURL.trimmingCharacters(in: .whitespaces).isEmpty
+        guard local || liveTalkAddress != nil else {
             notify(CompanionNotice(short: "Live talk: set a ws:// address",
                                    full: "Live talk needs a ws:// or wss:// address (Settings > Voice)."), state: .error)
             return
@@ -31,15 +33,26 @@ extension AppState {
             notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
             return
         }
-        let token = KeychainStore.read(account: Self.liveTalkTokenAccount)
+        let token = local ? nil : KeychainStore.read(account: Self.liveTalkTokenAccount)
         let mic = MicStreamer(voiceProcessing: true)  // echo cancelling: the voice plays while the mic is open
         mic.deviceID = chosenMicrophone
         var voice = speechSettings
         voice.enabled = true  // live talk is itself the opt-in: the model's replies are spoken
         liveTalkVoice = Speech.make(voice, openAIKey: speechKey)
-        let socket = URLSessionLiveSocket(url: url, token: token)
         let live: LiveTalkSession
-        if LiveTalkURL.isDuplex(base) {
+        if local {
+            liveTalkLocal = true
+            speechChanged()  // Freefall's voice on: the planner's say lines are the conversation
+            weak var speaker = session?.speaker
+            let one = LocalLiveTalk(mic: mic, voiceSpeaking: { speaker?.isSpeaking ?? false }, stopVoice: { speaker?.stop() })
+            one.onLog = { [weak self] m in DispatchQueue.main.async { self?.session?.events.log(m) } }
+            one.onStatus = { [weak self, weak one] line in
+                guard let self, let one, self.liveTalk === one else { return }
+                self.liveTalkDetail = line
+            }
+            live = one
+        } else if let base = liveTalkAddress, LiveTalkURL.isDuplex(base), let url = LiveTalkURL.duplexEndpoint(base) {
+            let socket = URLSessionLiveSocket(url: url, token: token)
             // Straight to the model: microphone, live screen and its voice on one socket.
             let duplex = DuplexTalk(mic: mic, socket: socket, player: mic)
             duplex.onLog = { [weak self] m in DispatchQueue.main.async { self?.session?.events.log(m) } }
@@ -48,11 +61,14 @@ extension AppState {
                 self.liveTalkDetail = line  // the popover's live line: "speaking · screen ✓"
             }
             live = duplex
-        } else {
+        } else if let base = liveTalkAddress, let url = LiveTalkURL.endpoint(base) {
+            let socket = URLSessionLiveSocket(url: url, token: token)
             live = LiveTalk(mic: mic, socket: socket,
                             transcribe: { _ in nil },  // unused: onClip sends the audio to the brain
                             speak: { [weak self] text in self?.liveTalkVoice?.speak(text) },
                             player: mic)  // a server with its own voice plays through the echo-cancelled engine
+        } else {
+            return
         }
         // The live screen: the frames the capture already makes for the brain (hidden apps and Private mode apply).
         session?.onScreenFrame = { [weak live] jpeg in live?.queueFrame(jpeg) }
@@ -73,7 +89,7 @@ extension AppState {
         live.onClip = { [weak self, weak live] pcm, title in
             guard let self, let live, self.liveTalk === live else { return }
             self.liveTalkAwaiting = true
-            self.sendLiveTalkClip(pcm, title: title)
+            self.sendLiveTalkClip(pcm, title: title, converse: self.liveTalkLocal)
         }
         live.onStopped = { [weak self, weak live] reason in
             guard let self, let live, self.liveTalk === live else { return }
@@ -85,6 +101,10 @@ extension AppState {
         do { try live.start() } catch {
             liveTalk = nil
             session?.onScreenFrame = nil
+            if liveTalkLocal {
+                liveTalkLocal = false
+                speechChanged()
+            }
             liveTalkActive = false
             liveTalkDetail = nil
             liveTalkVoice = nil
@@ -100,7 +120,7 @@ extension AppState {
     /// clip goes through the speech-to-text chosen in Settings (the brain
     /// transcribes it and starts the task). Without a brain or audio, the
     /// server's short title is asked instead.
-    func sendLiveTalkClip(_ pcm: Data, title: String) {
+    func sendLiveTalkClip(_ pcm: Data, title: String, converse: Bool = false) {
         // As push to talk starts: a borrowed dry run ends, and a Stop or Escape
         // pressed for an earlier task no longer blocks input. Without this every
         // command of a live talk task came back mode_unavailable after any Stop
@@ -120,7 +140,7 @@ extension AppState {
             s.sendAudio(pcm.subdata(in: i..<end), seq: audioSeq)
             i = end
         }
-        s.endAudio(liveTalk: true)  // planned in live talk mode: act only on computer requests
+        s.endAudio(liveTalk: true, converse: converse)  // live talk mode; one brain: it answers aloud too
     }
 
     /// The user (or the setting) ends it: the interface updates at once.
@@ -140,8 +160,9 @@ extension AppState {
         liveTalkAwaiting = false
         liveTalkVoice?.stop()
         liveTalkVoice = nil
-        if liveTalkServerVoice {
+        if liveTalkServerVoice || liveTalkLocal {
             liveTalkServerVoice = false
+            liveTalkLocal = false
             speechChanged()  // Freefall's own voice back as Settings say
         }
         if overlay.model.state == .listening { overlay.model.set(state: taskIsRunning ? .working : .idle) }

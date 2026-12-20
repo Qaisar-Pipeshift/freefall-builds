@@ -24,7 +24,7 @@ from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.loop import REFUSED_STUCK
-from ..brain.prompt import BACKGROUND_HINT, LIVE_TALK_HINT
+from ..brain.prompt import BACKGROUND_HINT, LIVE_CONVERSE_HINT, LIVE_TALK_HINT
 from ..commands import PIXELS
 from ..config import split_spec
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
@@ -743,7 +743,7 @@ class Session:
                 return  # a Live act or Guide holds the turn: the conversation goes on
             if not self.guard_tripped():
                 # spoken by the user; the flag only when set, so start's other callers and stand-ins see no change
-                await self.start(text, user=True, **({"live_talk": True} if live_talk else {}))
+                await self.start(text, user=True, **({"live_talk": live_talk} if live_talk else {}))
         except MissingSTTKey as exc:
             await self.audio_error(
                 _fit(
@@ -865,8 +865,10 @@ class Session:
                 # A sentence from live talk with a duplex voice model: planned in
                 # live talk mode (LIVE_TALK_HINT), and silence or busy is not an error.
                 live_talk = d.get("live_talk", False)
-                if not isinstance(live_talk, bool):
+                converse = d.get("converse", False)  # one-brain live talk: the planner is the voice too
+                if not isinstance(live_talk, bool) or not isinstance(converse, bool):
                     raise ValueError("invalid live_talk flag")
+                live_talk = "converse" if (live_talk and converse) else live_talk
                 early, self.early = self.early, None
                 self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early, live_talk=live_talk))
                 self.audio.clear()
@@ -1223,7 +1225,7 @@ class Session:
             self.mode = previous
             raise
         if live_talk:
-            b.hints.append(LIVE_TALK_HINT)
+            b.hints.append(LIVE_CONVERSE_HINT if live_talk == "converse" else LIVE_TALK_HINT)
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)

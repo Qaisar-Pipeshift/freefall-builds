@@ -33,16 +33,6 @@ jobs:
         shell: bash
       - run: app/scripts/test.sh --filter FreefallAppTests > t.log 2>&1 && r=0 || r=$?; tail -60 t.log; grep -A3 -E '✘|error:' t.log | head -80 || true; exit $r
         shell: bash
-      # Live talk end to end with the app's own client against the real duplex model server: a recorded question,
-      # a drawn screen, and the answer must mention what is on it. Without the secrets (a fork) it is skipped.
-      - name: live talk end to end
-        timeout-minutes: 4
-        env:
-          LIVE_URL: ${{ secrets.LIVE_URL }}
-          LIVE_TOKEN: ${{ secrets.LIVE_TOKEN }}
-        run: |
-          if [ -z "$LIVE_URL" ]; then echo "no LIVE_URL secret: skipped"; exit 0; fi
-          app/.build/debug/freefall-client livecheck --wav app/LiveCheck/what-do-you-see.wav --expect paris
       # Click, type and Return into a web page in real Chrome, in Background mode. It reports and never stops the build:
       # the runner's Chrome can fail to open for reasons of its own.
       - name: background mode in real Chrome

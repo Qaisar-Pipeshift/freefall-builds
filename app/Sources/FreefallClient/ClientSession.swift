@@ -447,7 +447,7 @@ public final class ClientSession {
         brainVerified = true
         // Said while connecting: kept here until the brain proved itself.
         if early.release(to: { self.connection.send(media: MediaFrame(kind: .pcm16, ts: self.clock.now(), seq: $1, payload: $0)) }) {
-            endAudio(liveTalk: endIsLiveTalk)
+            endAudio(liveTalk: endIsLiveTalk, converse: endConverses)
         } else if early.expired {
             overlay?.model.showError("Connecting took too long. Please say it again.")
         }
@@ -863,23 +863,28 @@ public final class ClientSession {
     /// carries none: the pointer is then on the popover, not on the app.
     /// `liveTalk`: the words are a sentence from live talk; the brain plans it in
     /// live talk mode (acts only on computer requests, never types a chat reply).
-    public func endAudio(ignoringModifierRelease modifiers: UInt64 = 0, liveTalk: Bool = false) {
+    public func endAudio(ignoringModifierRelease modifiers: UInt64 = 0, liveTalk: Bool = false, converse: Bool = false) {
         if modifiers != 0 { tap?.ignoreModifierRelease(of: modifiers) }  // public #1625
         endIsLiveTalk = liveTalk
+        endConverses = converse
         if early.end() { return }  // sent once the brain is there (created)
         talk.end()
         let p = Displays.pointer
         send(EventType.inputAudioEnd, AudioEnd(pointer: ClientState.Point(x: Double(p.x).rounded(), y: Double(p.y).rounded()),
-                                               live_talk: endIsLiveTalk ? true : nil))
+                                               live_talk: endIsLiveTalk ? true : nil, converse: endConverses ? true : nil))
         endIsLiveTalk = false
+        endConverses = false
     }
 
     /// The pending end of speech came from live talk (kept across a deferred end, below).
     private var endIsLiveTalk = false
+    /// …and the planner is the voice too (one-brain live talk): it answers aloud, then acts.
+    private var endConverses = false
 
     struct AudioEnd: Encodable {
         var pointer: ClientState.Point
         var live_talk: Bool?
+        var converse: Bool?
     }
 
     /// The user stopped talking and wants nothing done with it.

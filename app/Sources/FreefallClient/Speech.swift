@@ -16,6 +16,8 @@ public protocol SpeechEngine: AnyObject {
     func speak(_ text: String)
     /// Stop now and drop everything queued.
     func stop()
+    /// Its voice is playing now (live talk: a user speaking over it stops it).
+    var isSpeaking: Bool { get }
 }
 
 /// What the user picked in Settings > Voice.
@@ -80,6 +82,10 @@ public enum Speech {
 
 // MARK: - On-device
 
+public extension SpeechEngine {
+    var isSpeaking: Bool { false }
+}
+
 public final class SystemSpeech: SpeechEngine {
     public let name = "system"
     let synth = AVSpeechSynthesizer()
@@ -109,6 +115,7 @@ public final class SystemSpeech: SpeechEngine {
     }
 
     public func stop() { synth.stopSpeaking(at: .immediate) }
+    public var isSpeaking: Bool { synth.isSpeaking }
 
     /// Installed voices for the Settings picker: (identifier, "Name (language)").
     public static var voices: [(id: String, name: String)] {
@@ -154,6 +161,13 @@ public final class OpenAISpeech: SpeechEngine {
     private var queue: [String] = []
     private var worker: Task<Void, Never>?
     private var generation = 0
+    private var lastPlay = -10.0
+    /// Speaking: lines still being fetched, or audio handed to the player within the last second (its tail).
+    public var isSpeaking: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return worker != nil || ProcessInfo.processInfo.systemUptime - lastPlay < 1.0
+    }
 
     public init(key: String?, voice: String = "alloy", rate: Double = 0.5, endpoint: URL = OpenAISpeech.endpoint,
                 model: String = OpenAISpeech.model, sendsSpeed: Bool = true, sink: PCMSink = VoicePlayer(),
@@ -223,6 +237,7 @@ public final class OpenAISpeech: SpeechEngine {
         defer { lock.unlock() }
         guard gen == generation else { return false }
         sink.play(pcm)
+        lastPlay = ProcessInfo.processInfo.systemUptime
         return true
     }
 
