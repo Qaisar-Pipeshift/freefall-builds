@@ -440,7 +440,7 @@ final class AppState: ObservableObject {
     @Published var liveTalkURL: String { didSet { defaults.set(liveTalkURL, forKey: "liveTalkURL") } }
     @Published var liveTalkActive = false
     @Published var liveTalkDetail: String?
-    var liveTalk: LiveTalk?
+    var liveTalk: LiveTalkSession?
     var liveTalkVoice: SpeechEngine?
     /// A request from live talk is running: its end is reported to the server.
     var liveTalkAwaiting = false

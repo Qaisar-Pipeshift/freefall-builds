@@ -24,7 +24,7 @@ from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.loop import REFUSED_STUCK
-from ..brain.prompt import BACKGROUND_HINT
+from ..brain.prompt import BACKGROUND_HINT, LIVE_TALK_HINT
 from ..commands import PIXELS
 from ..config import split_spec
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
@@ -700,7 +700,7 @@ class Session:
         tags dropped, a stop word stops, anything else is the user's task)."""
         await self.listen(b"", transcript=text)
 
-    async def listen(self, pcm, early=None, transcript: str | None = None):
+    async def listen(self, pcm, early=None, transcript: str | None = None, live_talk: bool = False):
         try:
             failure = None
             text = transcript
@@ -717,7 +717,8 @@ class Session:
             # those are not a request, so nothing is planned for them.
             text = clean_transcript(text)
             if not text:
-                await self.emit("error", code="audio", message="No speech heard")
+                if not live_talk:  # a live talk turn that was only noise: nothing to say
+                    await self.emit("error", code="audio", message="No speech heard")
                 return
             failure = "Speech recognized. Task did not start."
             if is_stop(text):
@@ -726,8 +727,12 @@ class Session:
                 failure = "Heard stop. Could not stop the task."
                 await self.stop()
                 return
+            if live_talk and self.turn_busy():
+                # Live talk: the conversation goes on while a task runs. A sentence then is not a new task
+                # (it would be refused as busy, an error each time the user speaks); "stop" was handled above.
+                return
             if not self.guard_tripped():
-                await self.start(text, user=True)  # spoken by the user
+                await self.start(text, user=True, live_talk=live_talk)  # spoken by the user
         except MissingSTTKey as exc:
             await self.audio_error(
                 _fit(
@@ -846,8 +851,13 @@ class Session:
                 # Where a spoken "click" lands: the pointer when the talk keys
                 # were released (instant commands).
                 self.request_pointer = _point(d.get("pointer"))
+                # A sentence from live talk with a duplex voice model: planned in
+                # live talk mode (LIVE_TALK_HINT), and silence or busy is not an error.
+                live_talk = d.get("live_talk", False)
+                if not isinstance(live_talk, bool):
+                    raise ValueError("invalid live_talk flag")
                 early, self.early = self.early, None
-                self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early))
+                self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early, live_talk=live_talk))
                 self.audio.clear()
             case "input.text.append":
                 replay = d.get("replay", False)
@@ -1161,7 +1171,7 @@ class Session:
             envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
             raise MissingKey(vendor, envs[0], self.platform)
 
-    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False):
+    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False, live_talk=False):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
         remember them. Live delegation, MCP clients and model-added tasks are not."""
@@ -1201,6 +1211,8 @@ class Session:
         except Exception:
             self.mode = previous
             raise
+        if live_talk:
+            b.hints.append(LIVE_TALK_HINT)
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)

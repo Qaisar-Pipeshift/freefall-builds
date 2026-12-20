@@ -1,0 +1,101 @@
+"""Live talk with a duplex voice model: every finished sentence of the conversation reaches the planner, which only
+acts. A sentence that is no job must not become typing or an answer card (2026-12-20: the planner typed chat
+replies into the focused terminal), and silence or a busy brain is not an error the user sees each time they speak."""
+
+import asyncio
+
+import pytest
+
+from freefall.brain.prompt import LIVE_TALK_HINT
+from freefall.config import Config
+from freefall.server.session import Session
+
+VOICED = b"\x00\x10\x00\xf0" * 8000  # speech-like PCM16, not silence
+
+
+def _session():
+    s = Session(Config(provider="fake:scripted", decider="local"))
+    events = []
+
+    async def emit(kind, **data):
+        events.append((kind, data))
+
+    s.emit = emit
+    return s, events
+
+
+def test_hint_says_act_only_and_never_type():
+    assert "only act" in LIVE_TALK_HINT
+    assert 'done "nothing to do"' in LIVE_TALK_HINT
+    assert "Never type a reply" in LIVE_TALK_HINT
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_listen_passes_the_flag_to_start(live):
+    async def run():
+        s, events = _session()
+        seen = {}
+
+        async def start(text, user=False, live_talk=False, **_):
+            seen.update(text=text, user=user, live_talk=live_talk)
+
+        s.start = start
+        await s.listen(VOICED, transcript="open notes", live_talk=live)
+        await s.close()
+        return seen, events
+
+    seen, events = asyncio.run(run())
+    assert seen == {"text": "open notes", "user": True, "live_talk": live}
+    assert events == []
+
+
+def test_live_talk_silence_is_not_an_error():
+    async def run():
+        s, events = _session()
+        await s.listen(VOICED, transcript="", live_talk=True)
+        await s.listen(VOICED, transcript="", live_talk=False)
+        await s.close()
+        return events
+
+    events = asyncio.run(run())
+    assert [e for e in events if e[0] == "error"] == [("error", {"code": "audio", "message": "No speech heard"})]
+
+
+def test_live_talk_while_busy_starts_nothing_and_says_nothing():
+    async def run():
+        s, events = _session()
+        started = []
+
+        async def start(*a, **k):
+            started.append(a)
+
+        s.start = start
+        s.turn_busy = lambda: True
+        await s.listen(VOICED, transcript="great, thanks", live_talk=True)
+        await s.close()
+        return started, events
+
+    started, events = asyncio.run(run())
+    assert started == [] and events == []
+
+
+def test_start_adds_the_hint_only_for_live_talk(monkeypatch):
+    async def run(live):
+        s, _ = _session()
+        hints = []
+        real = s.brain
+
+        def brain(*a, **k):
+            b = real(*a, **k)
+            hints.append(b.hints)
+            return b
+
+        s.brain = brain
+        await s.start("write a short note to Maya about the build", mode="dry-run", user=True, live_talk=live)
+        if s.job:
+            s.job.cancel()
+        await s.close()
+        return hints[0]
+
+    assert LIVE_TALK_HINT in asyncio.run(run(True))
+    assert LIVE_TALK_HINT not in asyncio.run(run(False))

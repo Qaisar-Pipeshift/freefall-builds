@@ -18,7 +18,10 @@ extension AppState {
 
     func startLiveTalk() {
         guard liveTalkOn, liveTalk == nil else { return }
-        guard let base = liveTalkAddress, let url = LiveTalkURL.endpoint(base) else {
+        // A vLLM-Omni realtime address (…/v1/realtime) is a duplex model spoken to
+        // directly; any other address is a Live talk relay (…/live).
+        guard let base = liveTalkAddress,
+              let url = LiveTalkURL.isDuplex(base) ? LiveTalkURL.duplexEndpoint(base) : LiveTalkURL.endpoint(base) else {
             notify(CompanionNotice(short: "Live talk: set a ws:// address",
                                    full: "Live talk needs a ws:// or wss:// address (Settings > Voice)."), state: .error)
             return
@@ -34,10 +37,21 @@ extension AppState {
         var voice = speechSettings
         voice.enabled = true  // live talk is itself the opt-in: the model's replies are spoken
         liveTalkVoice = Speech.make(voice, openAIKey: speechKey)
-        let live = LiveTalk(mic: mic, socket: URLSessionLiveSocket(url: url, token: token),
+        let socket = URLSessionLiveSocket(url: url, token: token)
+        let live: LiveTalkSession
+        if LiveTalkURL.isDuplex(base) {
+            // Straight to the model: microphone, live screen and its voice on one socket.
+            let duplex = DuplexTalk(mic: mic, socket: socket, player: mic)
+            duplex.onLog = { [weak self] m in DispatchQueue.main.async { self?.session?.events.log(m) } }
+            live = duplex
+        } else {
+            live = LiveTalk(mic: mic, socket: socket,
                             transcribe: { _ in nil },  // unused: onClip sends the audio to the brain
                             speak: { [weak self] text in self?.liveTalkVoice?.speak(text) },
                             player: mic)  // a server with its own voice plays through the echo-cancelled engine
+        }
+        // The live screen: the frames the capture already makes for the brain (hidden apps and Private mode apply).
+        session?.onScreenFrame = { [weak live] jpeg in live?.queueFrame(jpeg) }
         live.onReady = { [weak self, weak live] in
             guard let self, let live, self.liveTalk === live else { return }
             self.liveTalkDetail = "Listening"
@@ -66,6 +80,7 @@ extension AppState {
         liveTalkDetail = "Connecting"
         do { try live.start() } catch {
             liveTalk = nil
+            session?.onScreenFrame = nil
             liveTalkActive = false
             liveTalkDetail = nil
             liveTalkVoice = nil
@@ -101,7 +116,7 @@ extension AppState {
             s.sendAudio(pcm.subdata(in: i..<end), seq: audioSeq)
             i = end
         }
-        s.endAudio()
+        s.endAudio(liveTalk: true)  // planned in live talk mode: act only on computer requests
     }
 
     /// The user (or the setting) ends it: the interface updates at once.
@@ -115,6 +130,7 @@ extension AppState {
     func endLiveTalk(_ reason: LiveTalkStop) {
         guard liveTalk != nil else { return }
         liveTalk = nil
+        session?.onScreenFrame = nil
         liveTalkActive = false
         liveTalkDetail = nil
         liveTalkAwaiting = false

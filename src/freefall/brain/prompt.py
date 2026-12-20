@@ -140,6 +140,15 @@ OPEN_COMMAND_LINE = (
 
 # Background mode acts inside one app at a time without the user's focus or
 # pointer. Said every turn, because a model's habit is Spotlight first.
+# Live talk with a voice model of its own (the app's live talk to a duplex model such as Sage-Interaction): every
+# finished sentence of the conversation comes here, and the voice model answers the user aloud and sees the screen.
+LIVE_TALK_HINT = (
+    "Live talk: this request is a sentence the user just said aloud in a live voice conversation. Another assistant "
+    "answers them aloud and sees the screen, so you only act. If they asked for something to be done on this "
+    "computer, do it. Otherwise (a question, small talk, thinking aloud, words meant for someone else, or a job that "
+    'is already done) write only done "nothing to do" and no other line: no answer card, no say, no typing. Never '
+    "type a reply to the user into any app."
+)
 BACKGROUND_HINT = (
     "Mode: background. You act inside app windows while the user keeps their own pointer and keyboard focus. "
     "Keys go to the app you last opened or clicked in, so system-wide shortcuts (Spotlight, the app switcher, "

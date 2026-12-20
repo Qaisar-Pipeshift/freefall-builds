@@ -447,7 +447,7 @@ public final class ClientSession {
         brainVerified = true
         // Said while connecting: kept here until the brain proved itself.
         if early.release(to: { self.connection.send(media: MediaFrame(kind: .pcm16, ts: self.clock.now(), seq: $1, payload: $0)) }) {
-            endAudio()
+            endAudio(liveTalk: endIsLiveTalk)
         } else if early.expired {
             overlay?.model.showError("Connecting took too long. Please say it again.")
         }
@@ -475,6 +475,7 @@ public final class ClientSession {
             DispatchQueue.main.async {
                 self?.noteScreenFrame()
                 self?.sendFrame(f)
+                self?.onScreenFrame?(f.jpeg)
             }
         }
         c.seq = max(c.seq, lastFrameSeq)
@@ -787,6 +788,9 @@ public final class ClientSession {
     /// Replaced before start() with what was said while the brain itself was
     /// still starting and no session existed yet (AppState.waitingTalk).
     public var early = EarlyTalk()
+    /// Every frame the capture sends the brain, also given to live talk with a
+    /// model that sees (the same frames: hidden apps and Private mode apply).
+    public var onScreenFrame: ((Data) -> Void)?
 
     /// This push to talk's audio, kept on this Mac only for the on-device
     /// fallback; replaced by the next push to talk. The microphone's thread
@@ -857,12 +861,25 @@ public final class ClientSession {
     /// Push to talk released. Carries the pointer at that moment, so a spoken
     /// "click" (an instant command) lands where the user points. Typed text
     /// carries none: the pointer is then on the popover, not on the app.
-    public func endAudio(ignoringModifierRelease modifiers: UInt64 = 0) {
+    /// `liveTalk`: the words are a sentence from live talk; the brain plans it in
+    /// live talk mode (acts only on computer requests, never types a chat reply).
+    public func endAudio(ignoringModifierRelease modifiers: UInt64 = 0, liveTalk: Bool = false) {
         if modifiers != 0 { tap?.ignoreModifierRelease(of: modifiers) }  // public #1625
+        endIsLiveTalk = liveTalk
         if early.end() { return }  // sent once the brain is there (created)
         talk.end()
         let p = Displays.pointer
-        send(EventType.inputAudioEnd, ["pointer": ClientState.Point(x: Double(p.x).rounded(), y: Double(p.y).rounded())])
+        send(EventType.inputAudioEnd, AudioEnd(pointer: ClientState.Point(x: Double(p.x).rounded(), y: Double(p.y).rounded()),
+                                               live_talk: endIsLiveTalk ? true : nil))
+        endIsLiveTalk = false
+    }
+
+    /// The pending end of speech came from live talk (kept across a deferred end, below).
+    private var endIsLiveTalk = false
+
+    struct AudioEnd: Encodable {
+        var pointer: ClientState.Point
+        var live_talk: Bool?
     }
 
     /// The user stopped talking and wants nothing done with it.
