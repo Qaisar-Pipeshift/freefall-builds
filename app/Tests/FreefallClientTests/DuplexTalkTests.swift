@@ -122,7 +122,9 @@ import Testing
         #expect(Self.events(socket).count == 1)  // nothing before session.created
         live.handle(Data(#"{"type":"session.created","session":{"audio":{"output":{"format":{"rate":24000}}}}}"#.utf8))
         live.queueFrame(try #require(FrameStack.jpeg(Self.image(1440, 900), quality: 0.7)))
+        live.drain()  // one frame in work at a time: a frame that would wait behind it is skipped
         live.queueFrame(try #require(FrameStack.jpeg(Self.image(1440, 900), quality: 0.7)))
+        live.drain()
         for _ in 0..<25 { mic.onChunk?(Self.pcm(level: -60)) }  // one second
         live.drain()
         let appends = Self.events(socket).filter { $0["type"] as? String == "input_audio_buffer.append" }
@@ -130,6 +132,18 @@ import Testing
         #expect(appends.dropLast().allSatisfy { $0["video_frames"] == nil })
         let frames = try #require(appends.last?["video_frames"] as? [String])
         #expect(frames.count == 2)  // the base frame and the composite of the earlier frame of that second
+        live.stop()
+    }
+
+    @Test func aFrameArrivingWhileOneIsInWorkIsSkipped() throws {
+        let live = DuplexTalk(mic: FakeLiveMic(), socket: FakeLiveSocket(), player: FakeVoicePlayer())
+        try live.start()
+        live.handle(Data(#"{"type":"session.created","session":{}}"#.utf8))
+        let jpeg = try #require(FrameStack.jpeg(Self.image(1440, 900), quality: 0.7))
+        for _ in 0..<20 { live.queueFrame(jpeg) }  // a burst: audio must not wait behind 20 decodes
+        live.drain()
+        live.queueFrame(jpeg)  // once the work is done, frames are taken again
+        live.drain()
         live.stop()
     }
 
