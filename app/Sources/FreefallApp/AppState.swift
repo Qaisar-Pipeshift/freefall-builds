@@ -444,6 +444,9 @@ final class AppState: ObservableObject {
     var liveTalkVoice: SpeechEngine?
     /// A request from live talk is running: its end is reported to the server.
     var liveTalkAwaiting = false
+    /// The live talk server speaks with its own voice: Freefall's voice stays
+    /// quiet until the session ends, so the two never talk over each other.
+    var liveTalkServerVoice = false
 
     /// The Live model's voice plays only with Speak replies on (opt-in, off by
     /// default) and never in a quiet session.
@@ -471,7 +474,7 @@ final class AppState: ObservableObject {
     /// The running session keeps its engine; swap it for the new settings.
     func speechChanged() {
         session?.speakLive = liveVoice
-        session?.setSpeech(speechSettings, key: speechKey)
+        session?.setSpeech(liveTalkServerVoice ? nil : speechSettings, key: speechKey)
     }
 
     /// "Play a test reply" (onboarding and Settings > Voice): one fixed line in

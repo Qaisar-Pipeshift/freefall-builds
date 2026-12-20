@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Testing
 @testable import FreefallClient
@@ -189,4 +190,99 @@ final class FakeLiveSocket: LiveTalkSocket, @unchecked Sendable {
         #expect(!MicStreamer().voiceProcessing)
         #expect(MicStreamer(voiceProcessing: true).voiceProcessing)
     }
+
+    // MARK: A server with its own voice (Sage-Interaction relay)
+
+    @Test func parsesVoiceAndClear() {
+        #expect(LiveTalkEvent.parse(#"{"type":"voice","rate":24000}"#) == .voice(rate: 24000))
+        #expect(LiveTalkEvent.parse(#"{"type":"voice"}"#) == .voice(rate: 24000))
+        #expect(LiveTalkEvent.parse(#"{"type":"clear"}"#) == .clear)
+        #expect(LiveTalkEvent.parse(#"{"type":"voice","rate":5}"#) == nil)
+        #expect(LiveTalkEvent.parse(#"{"type":"voice","rate":96000}"#) == nil)
+    }
+
+    @Test func binaryFramesAreTheVoiceOnlyAfterTheServerSaysSo() throws {
+        let player = FakeVoicePlayer()
+        let live = LiveTalk(mic: FakeLiveMic(), socket: FakeLiveSocket(), transcribe: { _ in nil }, speak: { _ in }, player: player)
+        try live.start()
+        live.received(Data(#"{"type":"ready"}"#.utf8))  // before `voice`: a binary frame is a JSON event
+        live.received(Data([1, 0, 2, 0]))                // and garbage is ignored, never played
+        #expect(player.played.isEmpty)
+        live.handle(.voice(rate: 24000))
+        live.received(Data([1, 0, 2, 0]))
+        live.received(Data([3, 0]))
+        #expect(player.played == [4, 2] && player.rates == [24000, 24000])
+        live.stop()
+        live.received(Data([1, 0]))  // after stop: nothing more plays
+        #expect(player.played == [4, 2])
+    }
+
+    @Test func clearAndStopDropTheQueuedVoice() throws {
+        let player = FakeVoicePlayer()
+        let live = LiveTalk(mic: FakeLiveMic(), socket: FakeLiveSocket(), transcribe: { _ in nil }, speak: { _ in }, player: player)
+        try live.start()
+        live.handle(.voice(rate: 24000))
+        live.handle(.clear)
+        #expect(player.flushes == 1)
+        live.stop()
+        #expect(player.flushes == 2)
+    }
+
+    @Test func voiceIsAnnouncedOnceAndIgnoredWithoutAPlayer() async throws {
+        let player = FakeVoicePlayer()
+        let live = LiveTalk(mic: FakeLiveMic(), socket: FakeLiveSocket(), transcribe: { _ in nil }, speak: { _ in }, player: player)
+        try live.start()
+        let count = LiveEventCounter()
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            live.onVoice = { count.add(); c.resume() }
+            live.handle(.voice(rate: 24000))
+        }
+        live.handle(.voice(rate: 24000))
+        try await Task.sleep(nanoseconds: 50_000_000)
+        #expect(count.value == 1)
+        live.stop()
+
+        // No player (an app build without one): the voice event changes nothing.
+        let plain = LiveTalk(mic: FakeLiveMic(), socket: FakeLiveSocket(), transcribe: { _ in nil }, speak: { _ in })
+        try plain.start()
+        plain.onVoice = { Issue.record("onVoice without a player") }
+        plain.handle(.voice(rate: 24000))
+        plain.received(Data([1, 0]))
+        try await Task.sleep(nanoseconds: 50_000_000)
+        plain.stop()
+    }
+
+    @Test func resultSaysWhenTheTaskWasOnlyAnAnswer() {
+        #expect(LiveTalk.resultMessage(ok: true, text: "Tokyo.", card: true) == #"{"card":true,"ok":true,"text":"Tokyo.","type":"result"}"#)
+        #expect(LiveTalk.resultMessage(ok: true, text: "Done.", card: false) == #"{"ok":true,"text":"Done.","type":"result"}"#)
+    }
+
+    @Test func pcmBecomesOneFloatBuffer() throws {
+        let f = try #require(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24000, channels: 1, interleaved: false))
+        let buf = try #require(MicStreamer.floatBuffer(PCMChunker.littleEndian([0, 16384, -32768]), format: f))
+        #expect(buf.frameLength == 3)
+        let p = try #require(buf.floatChannelData?[0])
+        #expect(p[0] == 0 && p[1] == 0.5 && p[2] == -1)
+        #expect(MicStreamer.floatBuffer(Data([7]), format: f) == nil)
+    }
+}
+
+/// Records what the voice player was asked to do: no audio hardware.
+final class FakeVoicePlayer: LiveVoicePlaying, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _played: [Int] = []
+    private var _rates: [Int] = []
+    private var _flushes = 0
+    var played: [Int] { lock.withLock { _played } }
+    var rates: [Int] { lock.withLock { _rates } }
+    var flushes: Int { lock.withLock { _flushes } }
+    func playVoice(_ pcm: Data, rate: Int) { lock.withLock { _played.append(pcm.count); _rates.append(rate) } }
+    func flushVoice() { lock.withLock { _flushes += 1 } }
+}
+
+final class LiveEventCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var n = 0
+    var value: Int { lock.withLock { n } }
+    func add() { lock.withLock { n += 1 } }
 }

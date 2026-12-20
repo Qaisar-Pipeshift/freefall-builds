@@ -15,6 +15,11 @@ public enum LiveTalkEvent: Equatable, Sendable {
     case handoff(job: String, unit: Int)
     case turnEnd(unit: Int)
     case lag(droppedSeconds: Double)
+    /// The server speaks with its own voice: from now on its binary frames are
+    /// mono 16-bit PCM at `rate`, played as they arrive (no text to speech).
+    case voice(rate: Int)
+    /// The user cut in: drop the server's voice not yet played.
+    case clear
 
     public static func parse(_ data: Data) -> LiveTalkEvent? {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -33,6 +38,12 @@ public enum LiveTalkEvent: Equatable, Sendable {
         case "lag":
             guard let s = (object["dropped_s"] as? NSNumber)?.doubleValue else { return nil }
             return .lag(droppedSeconds: s)
+        case "voice":
+            let rate = (object["rate"] as? NSNumber)?.intValue ?? 24_000
+            guard (8_000...48_000).contains(rate) else { return nil }
+            return .voice(rate: rate)
+        case "clear":
+            return .clear
         default:
             return nil
         }
@@ -232,6 +243,18 @@ public final class URLSessionLiveSocket: LiveTalkSocket, @unchecked Sendable {
     public var httpStatus: Int? { (task.response as? HTTPURLResponse)?.statusCode }
 }
 
+// MARK: - Server voice
+
+/// Plays the server's own voice. The live talk microphone implements it on its
+/// own audio engine, so echo cancellation hears what is played and the voice
+/// does not come back in through the microphone. Called off the main thread.
+public protocol LiveVoicePlaying: AnyObject {
+    /// Queue mono little-endian 16-bit PCM at `rate` behind what is playing.
+    func playVoice(_ pcm: Data, rate: Int)
+    /// Drop everything queued or playing (the user cut in).
+    func flushVoice()
+}
+
 // MARK: - LiveTalk
 
 /// One live talk session: the microphone streams to the server, the server's
@@ -249,10 +272,14 @@ public final class LiveTalk: @unchecked Sendable {
     /// same speech-to-text the user chose writes the request.
     public var onClip: ((Data, String) -> Void)?
     public var onReady: (() -> Void)?
+    /// The server said it speaks with its own voice (once per session): the app
+    /// keeps its own voice quiet so the two do not talk over each other.
+    public var onVoice: (() -> Void)?
     /// Called once, when the session ended, with why.
     public var onStopped: ((LiveTalkStop) -> Void)?
 
     private let mic: MicrophoneStreaming
+    private let player: LiveVoicePlaying?
     private let socket: LiveTalkSocket
     private let transcribe: @Sendable (Data) async -> String?
     private let speak: (String) -> Void
@@ -265,6 +292,8 @@ public final class LiveTalk: @unchecked Sendable {
     private var started = false
     private var stopped = false
     private var ready = false
+    /// Set by the server's `voice` event: binary frames are then its voice.
+    private var voiceRate: Int?
     private var said = ""
     private var lastActivity: TimeInterval
     private var tasks: [Task<Void, Never>] = []
@@ -272,9 +301,11 @@ public final class LiveTalk: @unchecked Sendable {
     public init(mic: MicrophoneStreaming, socket: LiveTalkSocket,
                 transcribe: @escaping @Sendable (Data) async -> String?,
                 speak: @escaping (String) -> Void,
+                player: LiveVoicePlaying? = nil,
                 idleTimeout: TimeInterval = LiveTalk.idleTimeout,
                 now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.mic = mic
+        self.player = player
         self.socket = socket
         self.transcribe = transcribe
         self.speak = speak
@@ -328,6 +359,7 @@ public final class LiveTalk: @unchecked Sendable {
         }
         guard let pending else { return }
         for t in pending { t.cancel() }
+        player?.flushVoice()
         mic.onChunk = nil
         mic.stop()  // removes the microphone tap
         let socket = self.socket
@@ -337,16 +369,18 @@ public final class LiveTalk: @unchecked Sendable {
         DispatchQueue.main.async { [weak self] in self?.onStopped?(reason) }
     }
 
-    /// Tell the server how a task ended (one line).
-    public func sendResult(ok: Bool, text: String) {
+    /// Tell the server how a task ended (one line). `card`: the task ended on a
+    /// written answer (a question), not on something done on the Mac.
+    public func sendResult(ok: Bool, text: String, card: Bool = false) {
         guard isRunning else { return }
-        socket.send(text: Self.resultMessage(ok: ok, text: text), completion: nil)
+        socket.send(text: Self.resultMessage(ok: ok, text: text, card: card), completion: nil)
     }
 
-    public static func resultMessage(ok: Bool, text: String) -> String {
+    public static func resultMessage(ok: Bool, text: String, card: Bool = false) -> String {
         let line = text.split(whereSeparator: \.isNewline).joined(separator: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let body: [String: Any] = ["type": "result", "ok": ok, "text": String(line.prefix(300))]
+        var body: [String: Any] = ["type": "result", "ok": ok, "text": String(line.prefix(300))]
+        if card { body["card"] = true }
         guard let d = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]),
               let s = String(data: d, encoding: .utf8) else { return #"{"type":"result","ok":false,"text":""}"# }
         return s
@@ -374,7 +408,7 @@ public final class LiveTalk: @unchecked Sendable {
             do {
                 switch try await socket.receive() {
                 case .text(let s): if let e = LiveTalkEvent.parse(s) { handle(e) }
-                case .data(let d): if let e = LiveTalkEvent.parse(d) { handle(e) }
+                case .data(let d): received(d)
                 }
             } catch {
                 if Task.isCancelled { return }
@@ -387,11 +421,36 @@ public final class LiveTalk: @unchecked Sendable {
         }
     }
 
+    /// A binary frame: the server's voice once it said `voice`, else a JSON event
+    /// (servers without a voice of their own send their events that way too).
+    func received(_ data: Data) {
+        let rate = lock.withLock { () -> Int? in
+            guard !stopped, let r = voiceRate else { return nil }
+            lastActivity = now()
+            return r
+        }
+        if let rate {
+            player?.playVoice(data, rate: rate)
+        } else if let e = LiveTalkEvent.parse(data) {
+            handle(e)
+        }
+    }
+
     func handle(_ event: LiveTalkEvent) {
         switch event {
         case .ready:
             lock.withLock { ready = true }
             DispatchQueue.main.async { [weak self] in self?.onReady?() }
+        case .voice(let rate):
+            // Without a player the frames would be dropped: keep the app's own voice then.
+            guard player != nil else { return }
+            let first = lock.withLock { () -> Bool in
+                defer { voiceRate = rate }
+                return voiceRate == nil
+            }
+            if first { DispatchQueue.main.async { [weak self] in self?.onVoice?() } }
+        case .clear:
+            player?.flushVoice()
         case .speak(let text, _):
             lock.withLock {
                 lastActivity = now()

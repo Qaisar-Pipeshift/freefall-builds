@@ -177,6 +177,9 @@ public final class MicStreamer: MicrophoneStreaming {
         let fmt = Self.tapFormat(hardware: input.inputFormat(forBus: 0), node: input.outputFormat(forBus: 0))
         converter = PCMConverter(from: fmt)
         input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in self?.handle(buf) }
+        // Live talk: the server's voice plays through this same engine, so the
+        // echo canceller knows it and removes it from the microphone.
+        if voiceProcessing { attachVoice(rate: Self.voiceRateDefault) }
         do {
             try engine.start()
         } catch {
@@ -185,7 +188,22 @@ public final class MicStreamer: MicrophoneStreaming {
             input.removeTap(onBus: 0)
             throw error
         }
-        running = true
+        voiceLock.withLock { running = true }
+    }
+
+    // MARK: Server voice (live talk)
+
+    static let voiceRateDefault = 24_000
+    private let voicePlayer = AVAudioPlayerNode()
+    private var voiceFormat: AVAudioFormat?
+    private let voiceLock = NSLock()
+
+    /// Called with voiceLock free: before the engine starts, or under the lock by playVoice.
+    private func attachVoice(rate: Int) {
+        guard let f = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(rate), channels: 1, interleaved: false) else { return }
+        if voiceFormat == nil { engine.attach(voicePlayer) } else { engine.disconnectNodeOutput(voicePlayer) }
+        engine.connect(voicePlayer, to: engine.mainMixerNode, format: f)
+        voiceFormat = f
     }
 
     /// The format the microphone tap is installed with: the input hardware's
@@ -200,9 +218,12 @@ public final class MicStreamer: MicrophoneStreaming {
 
     public func stop() {
         guard running else { return }
+        voiceLock.withLock {
+            running = false
+            if voiceFormat != nil { voicePlayer.stop() }
+        }
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
-        running = false
         if let tail = chunker.flush() { onChunk?(tail) }
     }
 
@@ -212,6 +233,37 @@ public final class MicStreamer: MicrophoneStreaming {
         guard let samples = converter?.convert(buf), !samples.isEmpty else { return }
         onLevel?(AudioLevel.level(samples))
         for c in chunker.push(samples) { onChunk?(c) }
+    }
+}
+
+extension MicStreamer: LiveVoicePlaying {
+    public func playVoice(_ pcm: Data, rate: Int) {
+        voiceLock.withLock {
+            guard running, let current = voiceFormat else { return }  // push to talk, or stopped
+            if Int(current.sampleRate) != rate { attachVoice(rate: rate) }
+            guard let f = voiceFormat, let buf = Self.floatBuffer(pcm, format: f) else { return }
+            voicePlayer.scheduleBuffer(buf, completionHandler: nil)
+            if !voicePlayer.isPlaying { voicePlayer.play() }
+        }
+    }
+
+    public func flushVoice() {
+        voiceLock.withLock {
+            guard voiceFormat != nil else { return }
+            voicePlayer.stop()  // drops every scheduled buffer
+        }
+    }
+
+    /// Little-endian 16-bit PCM to one float buffer; nil when empty.
+    static func floatBuffer(_ pcm: Data, format: AVAudioFormat) -> AVAudioPCMBuffer? {
+        let n = pcm.count / 2
+        guard n > 0, let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(n)),
+              let dst = buf.floatChannelData?[0] else { return nil }
+        buf.frameLength = AVAudioFrameCount(n)
+        pcm.withUnsafeBytes { raw in
+            for i in 0..<n { dst[i] = Float(Int16(littleEndian: raw.loadUnaligned(fromByteOffset: i * 2, as: Int16.self))) / 32768 }
+        }
+        return buf
     }
 }
 

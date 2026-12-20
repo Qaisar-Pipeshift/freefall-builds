@@ -36,10 +36,16 @@ extension AppState {
         liveTalkVoice = Speech.make(voice, openAIKey: speechKey)
         let live = LiveTalk(mic: mic, socket: URLSessionLiveSocket(url: url, token: token),
                             transcribe: { _ in nil },  // unused: onClip sends the audio to the brain
-                            speak: { [weak self] text in self?.liveTalkVoice?.speak(text) })
+                            speak: { [weak self] text in self?.liveTalkVoice?.speak(text) },
+                            player: mic)  // a server with its own voice plays through the echo-cancelled engine
         live.onReady = { [weak self, weak live] in
             guard let self, let live, self.liveTalk === live else { return }
             self.liveTalkDetail = "Listening"
+        }
+        live.onVoice = { [weak self, weak live] in
+            guard let self, let live, self.liveTalk === live else { return }
+            self.liveTalkServerVoice = true
+            self.speechChanged()  // Freefall's own voice goes quiet: the server answers aloud
         }
         live.onRequest = { [weak self, weak live] text in
             guard let self, let live, self.liveTalk === live else { return }
@@ -112,6 +118,10 @@ extension AppState {
         liveTalkAwaiting = false
         liveTalkVoice?.stop()
         liveTalkVoice = nil
+        if liveTalkServerVoice {
+            liveTalkServerVoice = false
+            speechChanged()  // Freefall's own voice back as Settings say
+        }
         if overlay.model.state == .listening { overlay.model.set(state: taskIsRunning ? .working : .idle) }
         if let short = reason.shortMessage, let full = reason.message {
             notify(CompanionNotice(short: short, full: full), state: .error)
@@ -124,6 +134,6 @@ extension AppState {
         liveTalkAwaiting = false
         let ok = t.state == "done" && !answerIsProblem
         let said = [t.notes?.last, answer, t.title].lazy.compactMap { $0 }.first { !$0.isEmpty } ?? ""
-        live.sendResult(ok: ok, text: said)
+        live.sendResult(ok: ok, text: said, card: !(answer ?? "").isEmpty)
     }
 }
