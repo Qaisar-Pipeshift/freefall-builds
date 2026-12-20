@@ -175,6 +175,7 @@ public final class MicStreamer: MicrophoneStreaming {
                 // starting (live talk: "Microphone unavailable", 2026-12-20).
                 // Start the microphone exactly as before; the server's voice
                 // then plays on an engine of its own.
+                if voiceFormat != nil { engine.detach(voicePlayer) }  // a node may belong to one engine only
                 engine = AVAudioEngine()
                 voiceFormat = nil
                 echoCancelsVoice = false
@@ -233,19 +234,26 @@ public final class MicStreamer: MicrophoneStreaming {
     private var outEngine: AVAudioEngine?
     private let outPlayer = AVAudioPlayerNode()
     private var outFormat: AVAudioFormat?
+    private var outFailedAt: TimeInterval?
 
     /// Under voiceLock. The separate player, started on first use; nil when it cannot start.
     private func separatePlayer(rate: Int) -> AVAudioFormat? {
         if let f = outFormat, Int(f.sampleRate) == rate, outEngine?.isRunning == true { return f }
         guard let f = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(rate), channels: 1, interleaved: false) else { return nil }
+        // A start that failed is not retried on every voice chunk (20-50 a second, under the lock).
+        if let failed = outFailedAt, ProcessInfo.processInfo.systemUptime - failed < 5 { return nil }
         let e = outEngine ?? AVAudioEngine()
         if outEngine == nil { e.attach(outPlayer) } else { e.disconnectNodeOutput(outPlayer) }
         e.connect(outPlayer, to: e.mainMixerNode, format: f)
         outEngine = e
         outFormat = f
         if !e.isRunning {
-            do { try e.start() } catch { return nil }
+            do { try e.start() } catch {
+                outFailedAt = ProcessInfo.processInfo.systemUptime
+                return nil
+            }
         }
+        outFailedAt = nil
         return f
     }
 

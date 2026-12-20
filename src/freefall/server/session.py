@@ -727,16 +727,20 @@ class Session:
                 failure = "Heard stop. Could not stop the task."
                 await self.stop()
                 return
-            if self.turn_busy():
+            # Said while a task runs: the running plan takes it (correct, queue or stop) instead of refusing it
+            # as busy ("Speech recognized. Task did not start.", 2026-12-20). A task still starting gets a
+            # moment to reach its plan; a short job (an instant command) a moment to end.
+            for _ in range(40):
+                if not self.turn_busy():
+                    break
                 b = self.planning
                 if b is not None and not b.cfg.guide:
-                    # Said while a task runs: the running plan takes it (correct, queue or stop) instead of
-                    # refusing it as busy ("Speech recognized. Task did not start.", 2026-12-20).
                     b.steer(text)
                     log("push to talk: heard while a task runs, given to it")
                     return
-                if live_talk:
-                    return  # an instant command or Live act holds the turn: the conversation goes on
+                await asyncio.sleep(0.05)
+            if live_talk and self.turn_busy():
+                return  # a Live act or Guide holds the turn: the conversation goes on
             if not self.guard_tripped():
                 # spoken by the user; the flag only when set, so start's other callers and stand-ins see no change
                 await self.start(text, user=True, **({"live_talk": True} if live_talk else {}))
@@ -1389,17 +1393,22 @@ class Session:
         self.current = None
         await self.publish_tasks(t.id, candidate)
         await self.label("Listening")
-        queued = list(getattr(b, "queued_for_user", ())) if t.id not in self.stopped else []
-        if queued:
-            asyncio.get_running_loop().create_task(self._start_queued(queued))
+        # Requests made while it ran: those its planner queued, then words no prompt read (the run ended first).
+        queued = list(getattr(b, "queued_for_user", ()))
+        unread = b.unread_steers() if hasattr(b, "unread_steers") else []
+        queued += [self.tasks.add(text).id for text in unread]
+        if queued and t.id not in self.stopped and not self.stopping:
+            self._queued_job = asyncio.get_running_loop().create_task(self._start_queued(queued))
 
     async def _start_queued(self, ids: list[int]) -> None:
-        """Requests the user made while the last task ran, queued by its planner: the first starts now (the
-        rest stay on the list). Waits for that task's job to finish first."""
+        """Requests the user made while the last task ran: the first starts now (the rest stay on the list).
+        Waits for that task's job to finish first; a stop in between cancels it (Session.stop)."""
         for _ in range(100):
             if not self.turn_busy():
                 break
             await asyncio.sleep(0.05)
+        if self.stopping:
+            return
         for tid in ids:
             t = self.tasks.get(tid)
             if t is None or t.status == "done":
@@ -1795,6 +1804,9 @@ class Session:
         return True
 
     async def stop(self, notify=True, *, note=None):
+        queued = getattr(self, "_queued_job", None)
+        if queued is not None and not queued.done():
+            queued.cancel()  # a request queued during the stopped task does not start after the stop
         self.stopping += 1
         try:
             cancelled = []

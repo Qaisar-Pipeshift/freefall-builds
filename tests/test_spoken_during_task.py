@@ -7,7 +7,6 @@ from io import BytesIO
 from PIL import Image, ImageDraw
 
 from freefall.brain.loop import Brain
-from freefall.brain.prompt import STEER_NOTE
 from freefall.commands import parse_line
 from freefall.config import Config
 from freefall.server.dispatch import stale
@@ -55,29 +54,29 @@ def test_spoken_while_busy_goes_to_the_running_task():
 
 class _Fake:
     def __init__(self):
-        self.feedback, self.logs, self.reasons = [], [], []
+        self.logs = []
+        self._steers_unread = []
         self._steer_adds = 0
         self.queued_for_user = []
         self.note_task_id = None
+        self.feedback = []
 
     def _log(self, kind, **_):
         self.logs.append(kind)
 
-    def interrupt(self, reason="user input", **_):
-        self.reasons.append(reason)
 
-
-def test_steer_replans_at_once_and_queues_a_separate_request():
+def test_steer_is_read_next_turn_and_a_separate_request_is_queued():
     b = _Fake()
     Brain.steer(b, "  also   open my calendar ")
-    assert b.feedback == [STEER_NOTE.format(text="also open my calendar")]
-    assert b.reasons == ["spoken"]  # not a "user..." takeover: no waiting for the keyboard to rest
+    assert b._steers_unread == ["also open my calendar"]  # read by the next prompt; nothing is interrupted
+    assert Brain.unread_steers(b) == ["also open my calendar"] and b._steers_unread == []
 
     class _Tasks:
         def add(self, text):
             return type("T", (), {"id": 7, "status": "queued"})()
 
     b.tasks = _Tasks()
+    b._steer_adds = 1  # the turn that read the user's words
     Brain._task_cmd(b, parse_line('task add "open my calendar"'))
     assert b.queued_for_user == [7] and b._steer_adds == 0
     Brain._task_cmd(b, parse_line('task add "a plan step of its own"'))  # not from the user: not queued

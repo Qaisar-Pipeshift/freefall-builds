@@ -441,7 +441,8 @@ class Brain:
         # no done is judged from, a frame that arrived before the hold.
         self.frames_held = frames_held
         self._verify_held: str | None = None  # why the last done check was not judged
-        self._steer_adds = 0  # spoken requests not yet answered with a task add
+        self._steers_unread: list[str] = []  # said during the run, not yet in a prompt
+        self._steer_adds = 0  # task adds the turn that read the user's words may queue for them
         self.queued_for_user: list[int] = []  # tasks the user asked for during this run, in order
         self.frame_ready = frame_ready
         # Reads and activates the frontmost app (act/focus.py); the CLI sets
@@ -590,13 +591,17 @@ class Brain:
         return at < self._answered_t or (keycode in RETURN_KEYCODES and at - self._answered_t < ANSWER_GRACE_S)
 
     def steer(self, text: str) -> None:
-        """The user spoke while this task runs (push to talk or live talk). The next turn plans with it at once:
-        it may correct this task, queue a separate one (task add, run right after), or stop it. Not a takeover:
-        no keyboard is in the way, so the run does not wait for the user to be idle."""
-        self.feedback.append(STEER_NOTE.format(text=" ".join(text.split())[:500]))
-        self._steer_adds += 1
+        """The user spoke while this task runs (push to talk or live talk). The next turn reads it: it may
+        correct this task, queue a separate one (task add, run right after), stop it, or ignore small talk.
+        Nothing is interrupted, so a "thanks" costs no replan. Words the run never reads (it ended first) are
+        returned by `unread_steers` and run as the next task."""
+        self._steers_unread.append(" ".join(text.split())[:500])
         self._log("steer")
-        self.interrupt("spoken")
+
+    def unread_steers(self) -> list[str]:
+        """What the user said that no prompt read (the run ended first)."""
+        out, self._steers_unread = self._steers_unread, []
+        return out
 
     def interrupt(self, reason: str = "user input", keycode: int | None = None, at: float | None = None) -> None:
         """Called from the input monitor (on the loop) when the user takes
@@ -1901,6 +1906,13 @@ class Brain:
             **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
         )
         self.feedback = []
+        # The user's words reach this prompt; only this turn's task adds are queued for them (a later task add
+        # is the planner's own).
+        self._steer_adds = len(self._steers_unread)
+        if self._steers_unread:
+            context += "".join("\n" + STEER_NOTE.format(text=t) for t in self._steers_unread)
+            logged += "".join("\n" + STEER_NOTE.format(text=t) for t in self._steers_unread)
+            self._steers_unread = []
         images = list(frames) + self.extra_images
         self.extra_images = []
         prompt = system_prompt(

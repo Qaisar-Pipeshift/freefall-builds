@@ -82,7 +82,9 @@ READS_ITS_FRAME = frozenset({"inspect"})
 
 
 def stale(cmd, frame, latest, now):
-    if cmd.verb == "scroll" and latest is not None and latest is not frame:
+    if latest is None:
+        return False  # no newer frame to compare with
+    if cmd.verb == "scroll" and latest is not frame:
         # A scroll cannot hit the wrong thing: a page that moved or finished loading under it is not stale.
         # Only another display (or a resized one) is.
         return (frame.width, frame.height, frame.meta.get("display")) != (latest.width, latest.height, latest.meta.get("display"))

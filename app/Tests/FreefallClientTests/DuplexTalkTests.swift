@@ -143,10 +143,28 @@ import Testing
         let voice = Data(count: 48000).base64EncodedString()  // 1 s of 24 kHz voice
         live.handle(Data(#"{"type":"response.output_audio.delta","delta":"\#(voice)"}"#.utf8))
         #expect(player.played == [48000] && player.rates == [24000])
+        for _ in 0..<10 { mic.onChunk?(Self.pcm(level: -60)) }  // the first moments of the reply: its echo is measured
         for _ in 0..<5 { mic.onChunk?(Self.pcm(level: -15)) }  // the user speaks over it
         live.drain()
         #expect(Self.events(socket).contains { $0["type"] as? String == "barge_in" })
         #expect(player.flushes >= 1)
+        live.stop()
+    }
+
+    @Test func audioOfACutAnswerIsDroppedWhenItArrives() throws {
+        let mic = FakeLiveMic(), socket = FakeLiveSocket(), player = FakeVoicePlayer()
+        let live = DuplexTalk(mic: mic, socket: socket, player: player)
+        try live.start()
+        live.handle(Data(#"{"type":"session.created","session":{}}"#.utf8))
+        live.handle(Data(#"{"type":"response.created","response":{"id":"r1"}}"#.utf8))
+        let voice = Data(count: 4800).base64EncodedString()
+        live.handle(Data(#"{"type":"response.output_audio.delta","response_id":"r1","delta":"\#(voice)"}"#.utf8))
+        live.handle(Data(#"{"type":"response.done","response":{"id":"r1","status":"cancelled"}}"#.utf8))
+        live.handle(Data(#"{"type":"response.output_audio.delta","response_id":"r1","delta":"\#(voice)"}"#.utf8))  // late
+        #expect(player.played == [4800])
+        live.handle(Data(#"{"type":"response.created","response":{"id":"r2"}}"#.utf8))
+        live.handle(Data(#"{"type":"response.output_audio.delta","response_id":"r2","delta":"\#(voice)"}"#.utf8))
+        #expect(player.played == [4800, 4800])
         live.stop()
     }
 
@@ -157,6 +175,7 @@ import Testing
         live.handle(Data(#"{"type":"session.created","session":{}}"#.utf8))
         for _ in 0..<30 { mic.onChunk?(Self.pcm(level: -60)) }
         for _ in 0..<20 { mic.onChunk?(Self.pcm(level: -20)) }  // "open notes"
+        for _ in 0..<20 { mic.onChunk?(Self.pcm(level: -60)) }  // and they stop
         live.drain()
         let got: (Int, String) = await withCheckedContinuation { c in
             live.onClip = { pcm, title in c.resume(returning: (pcm.count, title)) }

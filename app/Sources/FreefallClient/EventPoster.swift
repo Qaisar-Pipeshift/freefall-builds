@@ -173,7 +173,8 @@ public final class CGEventPoster: EventPoster {
                 deliver(ev, target)
             }
         case .scroll:
-            guard let ev = CGEvent(scrollWheelEvent2Source: source, units: .line, wheelCount: 2, wheel1: Int32(e.dy), wheel2: Int32(e.dx), wheel3: 0) else {
+            let clamp = { (v: Double) in Int32(max(-10_000, min(10_000, v.rounded()))) }  // never traps on a wild value
+            guard let ev = CGEvent(scrollWheelEvent2Source: source, units: .line, wheelCount: 2, wheel1: clamp(Double(e.dy)), wheel2: clamp(Double(e.dx)), wheel3: 0) else {
                 throw PostError.createFailed("scroll")
             }
             ev.location = point

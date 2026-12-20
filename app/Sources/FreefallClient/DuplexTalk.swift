@@ -217,12 +217,19 @@ public struct SpeechGate: Sendable {
 // MARK: - DuplexTalk
 
 /// Live talk straight to a full-duplex omni model served by vLLM-Omni
-/// (`/v1/realtime?duplex=1`), such as Sage-Interaction: no relay. The app
-/// streams the echo-cancelled microphone and the live screen (the model's own
-/// video track), plays the model's voice, interrupts it when the user speaks
-/// over it (`barge_in`), and hands each finished turn to Freefall's planner,
-/// which acts only on computer requests (live talk mode). The model's own
-/// `delegate` tool calls are answered with the planner's result.
+/// (`/v1/realtime?duplex=1`), such as Sage-Interaction: no relay. One
+/// component owns the whole conversation:
+///
+/// - the echo-cancelled microphone goes up; while the model's voice plays
+///   it hears silence, unless the user really speaks over it (SpeechGate,
+///   measured against the voice's own echo), and then it is cut off
+///   (`barge_in`) and its late audio dropped;
+/// - the live screen rides the audio as the model's own video track (one
+///   base frame per 1 s unit plus the official stacked composite);
+/// - each finished user turn goes, as the user's own audio, to Freefall's
+///   planner, which acts only on computer requests (live talk mode);
+/// - the model's own `delegate` calls are answered with the planner's result
+///   (or closed after `callTimeout`), so it never waits forever.
 public final class DuplexTalk: LiveTalkSession, @unchecked Sendable {
     /// The model hears 16-bit PCM at the microphone's rate.
     static let micRate = LiveTalkURL.sampleRate
@@ -232,6 +239,17 @@ public final class DuplexTalk: LiveTalkSession, @unchecked Sendable {
     public static let stackFrames = 4
     /// A turn the model did not answer is still handed to the planner this long after the user stopped.
     public static let quietHandoff: TimeInterval = 1.5
+    /// The voice still counts as playing this long after its last sample (output latency, room tail).
+    public static let voiceHold: TimeInterval = 0.3
+    /// A clip starts this long before the user's first detected sound (the detector needs a moment).
+    public static let preroll: TimeInterval = 0.3
+    /// The model's `delegate` call is closed this long after it was made when no task answered it.
+    public static let callTimeout: TimeInterval = 30
+    /// A frame older than this is not sent again: the capture stopped (Private mode, hidden app, a quiet session).
+    public static let frameMaxAge: TimeInterval = 3
+    /// Messages handed to the socket and not yet sent: past these, frames and then audio are dropped (a stalled link).
+    static let maxSendsForFrames = 10
+    static let maxSends = 125  // 5 s of 40 ms audio
 
     public var onReady: (() -> Void)?
     public var onVoice: (() -> Void)?
@@ -240,8 +258,7 @@ public final class DuplexTalk: LiveTalkSession, @unchecked Sendable {
     public var onStopped: ((LiveTalkStop) -> Void)?
     /// Diagnostics for the app's log (when, never what).
     public var onLog: ((String) -> Void)?
-    /// A short live status for the popover, about once a second: what the model is doing and whether it
-    /// gets the screen ("speaking · screen ✓").
+    /// A short live status for the popover, about once a second ("speaking · screen ✓").
     public var onStatus: ((String) -> Void)?
 
     private let mic: MicrophoneStreaming
@@ -249,7 +266,7 @@ public final class DuplexTalk: LiveTalkSession, @unchecked Sendable {
     private let socket: LiveTalkSocket
     private let now: () -> TimeInterval
     private let idleTimeout: TimeInterval
-    /// Sending, frame work and timers, in order and off the audio thread.
+    /// Sending and frame work, in order and off the audio thread.
     private let work = DispatchQueue(label: "freefall.duplex-talk")
 
     private let lock = NSLock()
@@ -265,13 +282,20 @@ public final class DuplexTalk: LiveTalkSession, @unchecked Sendable {
     private var turnOpen = false
     private var speechEndedAt: TimeInterval?
     private var answeredAfterSpeech = false
-    private var calls: [String] = []
+    /// The model answered while the user was still speaking: hand the turn over when they stop.
+    private var handoffWhenQuiet = false
+    private var calls: [(id: String, at: TimeInterval)] = []
+    /// The response now speaking, and responses cut off (their late audio is dropped).
+    private var speaking: String?
+    private var cut: [String] = []
+    private var dropUntilNextResponse = false
     private var lastFrame: (image: CGImage, jpeg: String)?
     private var lastFrameAt: TimeInterval = -1000
     private var unitFrames: [CGImage] = []
+    private var decoding = false
+    private var inFlight = 0
     private var lastStatus = ""
     private var statusAt: TimeInterval = -1000
-    private var voiceChunks = 0
     private var lastActivity: TimeInterval
     private var tasks: [Task<Void, Never>] = []
 
@@ -315,7 +339,9 @@ public final class DuplexTalk: LiveTalkSession, @unchecked Sendable {
         do {
             try mic.start()
         } catch {
-            stop(.user)
+            lock.withLock { stopped = true }  // the caller reports the microphone itself: no onStopped
+            mic.onChunk = nil
+            socket.close(code: .goingAway)
             throw error
         }
         let receiver = Task { [weak self] in _ = await self?.receiveLoop() }
@@ -349,25 +375,34 @@ public final class DuplexTalk: LiveTalkSession, @unchecked Sendable {
         DispatchQueue.main.async { [weak self] in self?.onStopped?(reason) }
     }
 
-    /// A task ended. The model waits for an answer only to its own `delegate`
-    /// calls; it then says the result. Other results show in the app.
+    /// A live talk task ended. The model waits for an answer only to its own
+    /// `delegate` calls (oldest first); it then says the result.
     public func sendResult(ok: Bool, text: String, card: Bool = false) {
         let call = lock.withLock { () -> String? in
             guard started, !stopped, !calls.isEmpty else { return nil }
-            return calls.removeFirst()
+            return calls.removeFirst().id
         }
         guard let call else { return }
         let line = text.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
         let out = ok ? (line.isEmpty ? "Done." : String(line.prefix(300))) : "Failed: " + String(line.prefix(290))
-        send(["type": "conversation.item.create",
-              "item": ["type": "function_call_output", "call_id": call, "output": out]])
+        answer(call, out)
     }
 
     public func queueFrame(_ jpeg: Data) {
+        // One frame in work at a time: a newer one replaces a frame that would wait (audio comes first).
+        let take = lock.withLock { () -> Bool in
+            guard started, !stopped, !decoding else { return false }
+            decoding = true
+            return true
+        }
+        guard take else { return }
         work.async { [weak self] in
-            guard let self, self.isRunning, let img = FrameStack.decode(jpeg, maxEdge: Self.frameEdge),
-                  let small = FrameStack.jpeg(img, quality: 0.7) else { return }
+            guard let self else { return }
+            let img = FrameStack.decode(jpeg, maxEdge: Self.frameEdge)
+            let small = img.flatMap { FrameStack.jpeg($0, quality: 0.7) }
             self.lock.withLock {
+                self.decoding = false
+                guard let img, let small else { return }
                 self.lastFrameAt = self.now()
                 self.lastFrame = (img, small.base64EncodedString())
                 self.unitFrames.append(img)
@@ -386,77 +421,109 @@ public final class DuplexTalk: LiveTalkSession, @unchecked Sendable {
         work.async { [weak self] in self?.process(chunk) }
     }
 
+    private struct Step {
+        var audio: String?
+        var base: String?
+        var subs: [CGImage]
+        var event: SpeechGate.Event?
+        var voice: Bool
+        var handoff: Bool
+    }
+
     func process(_ chunk: Data) {
         let t = now()
-        let step = lock.withLock { () -> (audio: String, base: String?, subs: [CGImage], event: SpeechGate.Event?, voice: Bool)? in
+        let step = lock.withLock { () -> Step? in
             guard !stopped, ready else { return nil }
             ring.append(pcm: chunk)
             let n = chunk.count / 2
-            let voice = t < voiceUntil
+            let voice = t < voiceUntil + Self.voiceHold
             let event = gate.feed(level: SpeechGate.level(chunk), seconds: Double(n) / Double(Self.micRate), voicePlaying: voice)
             let before = samplesSent
             samplesSent += n
             var base: String?
             var subs: [CGImage] = []
-            if samplesSent / Self.micRate > before / Self.micRate, let last = lastFrame {
+            if samplesSent / Self.micRate > before / Self.micRate, let last = lastFrame,
+               t - lastFrameAt < Self.frameMaxAge, inFlight < Self.maxSendsForFrames {
                 // This append closes a 1 s unit: the screen rides it, as the model's video track.
                 base = last.jpeg
                 subs = Array(unitFrames.dropLast().suffix(Self.stackFrames - 1))
-                unitFrames.removeAll()
             }
+            if samplesSent / Self.micRate > before / Self.micRate { unitFrames.removeAll() }
+            var handoff = false
             switch event {
             case .started:
+                if !turnOpen {
+                    // A new turn: its clip starts just before the user's first sound, not at the last turn.
+                    mark = max(mark, ring.total - Int(Self.preroll * Double(Self.micRate)))
+                }
                 turnOpen = true
                 speechEndedAt = nil
                 answeredAfterSpeech = false
                 lastActivity = t
             case .stopped:
                 speechEndedAt = t
+                if handoffWhenQuiet {
+                    handoffWhenQuiet = false
+                    handoff = true
+                }
             case nil:
                 break
             }
             // While its voice plays the model hears silence, unless the user really speaks over it: what is left
             // of the echo (or all of it, where the voice plays outside echo cancelling) must never reach it.
-            let heard = voice && !gate.speaking ? Data(count: chunk.count) : chunk
-            return (heard.base64EncodedString(), base, subs, event, voice)
+            let up = voice && !gate.speaking ? Data(count: chunk.count) : chunk
+            let audio: String? = inFlight < Self.maxSends ? up.base64EncodedString() : nil
+            return Step(audio: audio, base: base, subs: subs, event: event, voice: voice, handoff: handoff)
         }
         guard let step else { return }
-        var append: [String: Any] = ["type": "input_audio_buffer.append", "audio": step.audio]
-        if let base = step.base {
-            var frames = [base]
-            if !step.subs.isEmpty, let comp = FrameStack.composite(step.subs), let data = FrameStack.jpeg(comp, quality: 0.7) {
-                frames.append(data.base64EncodedString())
+        if let audio = step.audio {
+            var append: [String: Any] = ["type": "input_audio_buffer.append", "audio": audio]
+            if let base = step.base {
+                var frames = [base]
+                if !step.subs.isEmpty, let comp = FrameStack.composite(step.subs), let data = FrameStack.jpeg(comp, quality: 0.7) {
+                    frames.append(data.base64EncodedString())
+                }
+                append["video_frames"] = frames
             }
-            append["video_frames"] = frames
+            send(append)
         }
-        send(append)
         if step.event == .started && step.voice {
-            // The user speaks over the model: it stops at once (the protocol's barge-in for clients with a VAD).
-            lock.withLock { voiceUntil = 0 }
+            // The user speaks over the model: it stops at once (the protocol's barge-in for clients with a VAD),
+            // and the audio it already sent for that answer is dropped when it arrives.
+            lock.withLock {
+                voiceUntil = 0
+                if let id = speaking { cut.append(id); if cut.count > 32 { cut.removeFirst() } } else { dropUntilNextResponse = true }
+                speaking = nil
+            }
             player?.flushVoice()
             send(["type": "barge_in"])
             onLog?("live talk: cut in")
         }
+        if step.handoff { handoff(job: "") }
     }
 
-    /// Four times a second: a turn the model left unanswered still reaches the planner; idle ends the session.
+    /// Four times a second: an unanswered turn still reaches the planner, an old delegate call is closed,
+    /// the popover's status line is refreshed, and a long silence ends the session.
     func tick() {
         let t = now()
-        let (quiet, idle, status) = lock.withLock { () -> (Bool, Bool, String?) in
+        let (quiet, expired, idle, status) = lock.withLock { () -> (Bool, [String], Bool, String?) in
             let q = turnOpen && !gate.speaking && !answeredAfterSpeech
                 && (speechEndedAt.map { t - $0 >= Self.quietHandoff } ?? false)
+            let old = calls.filter { t - $0.at >= Self.callTimeout }.map(\.id)
+            calls.removeAll { t - $0.at >= Self.callTimeout }
             var line: String?
             if ready && t - statusAt >= 1 {
                 statusAt = t
                 let doing = t < voiceUntil ? "speaking" : gate.speaking ? "hearing you" : "listening"
-                let screen = t - lastFrameAt < 3 ? "screen ✓" : "no screen"
+                let screen = t - lastFrameAt < Self.frameMaxAge ? "screen ✓" : "no screen"
                 let echoNote = (player?.echoCancelsVoice ?? true) ? "" : " · headphones advised"
                 let s = "\(doing) · \(screen)\(echoNote)"
                 if s != lastStatus { lastStatus = s; line = s }
             }
-            return (q, t - lastActivity >= idleTimeout, line)
+            return (q, old, t - lastActivity >= idleTimeout, line)
         }
         if quiet { handoff(job: "") }
+        for id in expired { answer(id, "No computer task was run for this.") }
         if let status { DispatchQueue.main.async { [weak self] in self?.onStatus?(status) } }
         if idle { stop(.idle) }
     }
@@ -466,6 +533,7 @@ public final class DuplexTalk: LiveTalkSession, @unchecked Sendable {
         let pcm = lock.withLock { () -> Data? in
             guard turnOpen, !stopped else { return nil }
             turnOpen = false
+            handoffWhenQuiet = false
             let s = ring.samples(since: mark, maxCount: LiveTalkURL.sampleRate * LiveTalk.windowSeconds)
             mark = ring.total
             return PCMChunker.littleEndian(s)
@@ -476,6 +544,21 @@ public final class DuplexTalk: LiveTalkSession, @unchecked Sendable {
             guard let self, self.isRunning else { return }
             self.onClip?(pcm, title)
         }
+    }
+
+    /// The model took the turn (it answers or delegates): hand the user's words over now, or, when it answered
+    /// while the user is still talking, as soon as they stop, with the rest of what they said.
+    private func modelTookTheTurn(job: String) {
+        let now = lock.withLock { () -> Bool in
+            answeredAfterSpeech = true
+            lastActivity = self.now()
+            if gate.speaking {
+                handoffWhenQuiet = true
+                return false
+            }
+            return true
+        }
+        if now { handoff(job: job) }
     }
 
     private func receiveLoop() async {
@@ -492,6 +575,10 @@ public final class DuplexTalk: LiveTalkSession, @unchecked Sendable {
                 return
             }
         }
+    }
+
+    static func responseID(_ e: [String: Any]) -> String? {
+        (e["response_id"] as? String) ?? ((e["response"] as? [String: Any])?["id"] as? String)
     }
 
     /// One server event (OpenAI Realtime names, vLLM-Omni duplex extensions).
@@ -515,22 +602,23 @@ public final class DuplexTalk: LiveTalkSession, @unchecked Sendable {
                 }
             }
         case "response.created":
-            // The model took the turn: the user finished. Their words go to the planner.
             lock.withLock {
-                answeredAfterSpeech = true
-                lastActivity = now()
+                speaking = Self.responseID(e)
+                dropUntilNextResponse = false
             }
-            handoff(job: "")
+            modelTookTheTurn(job: "")
         case "response.output_audio.delta":
             guard let b64 = e["delta"] as? String, let pcm = Data(base64Encoded: b64), !pcm.isEmpty else { return }
-            let (rate, first) = lock.withLock { () -> (Int, Bool) in
+            let id = Self.responseID(e)
+            let (rate, play, first) = lock.withLock { () -> (Int, Bool, Bool) in
+                if dropUntilNextResponse || (id != nil && cut.contains(id!)) { return (voiceRate, false, false) }
                 let t = now()
                 let started = t >= voiceUntil
                 voiceUntil = max(voiceUntil, t) + Double(pcm.count / 2) / Double(voiceRate)
                 lastActivity = t
-                voiceChunks += 1
-                return (voiceRate, started)
+                return (voiceRate, true, started)
             }
+            guard play else { return }
             if first { onLog?("live talk: voice starts") }
             player?.playVoice(pcm, rate: rate)
         case "response.function_call_arguments.done":
@@ -541,14 +629,19 @@ public final class DuplexTalk: LiveTalkSession, @unchecked Sendable {
                 query = (obj["query"] as? String) ?? ""
             }
             lock.withLock {
-                calls.append(call)
+                calls.append((call, now()))
                 if calls.count > 8 { calls.removeFirst(calls.count - 8) }
             }
-            handoff(job: query)
+            modelTookTheTurn(job: query)
         case "response.done":
             let status = (e["response"] as? [String: Any])?["status"] as? String
             if let status, status != "completed" {
-                lock.withLock { voiceUntil = 0 }
+                let id = Self.responseID(e)
+                lock.withLock {
+                    voiceUntil = 0
+                    if let id { cut.append(id); if cut.count > 32 { cut.removeFirst() } } else { dropUntilNextResponse = true }
+                    if speaking == id { speaking = nil }
+                }
                 player?.flushVoice()
             }
         case "error":
@@ -559,8 +652,16 @@ public final class DuplexTalk: LiveTalkSession, @unchecked Sendable {
         }
     }
 
+    private func answer(_ call: String, _ output: String) {
+        send(["type": "conversation.item.create", "item": ["type": "function_call_output", "call_id": call, "output": output]])
+    }
+
     private func send(_ object: [String: Any]) {
-        socket.send(text: Self.json(object), completion: nil)
+        lock.withLock { inFlight += 1 }
+        socket.send(text: Self.json(object)) { [weak self] in
+            guard let self else { return }
+            self.lock.withLock { self.inFlight -= 1 }
+        }
     }
 
     static func json(_ object: [String: Any]) -> String {
