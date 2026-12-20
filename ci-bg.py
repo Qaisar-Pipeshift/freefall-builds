@@ -140,8 +140,9 @@ for front in (False, True):
     got.clear()
     # As in a real Background task: input goes to the app worked in (named here; `open` would add a window).
     out = run(CLIENT, "act", "--mode", "background", "--target-app", "Google Chrome", f"scroll {gx * k:.0f} {gy * k:.0f} 0 400")
-    y_after = wait("scrolled", 3)
-    ok = y_after is not None and float(y_after) > 0
+    time.sleep(1.5)  # a pixel scroll arrives as one event: let the page settle, then take its last position
+    y_after = next((v for k2, v in reversed(got) if k2 == "scrolled"), None)
+    ok = y_after is not None and float(y_after) >= 200  # asked for 400 px: it must move most of it, not a few px
     moved += ok
     print(f"\n=== scroll, Chrome {'in front' if front else 'behind TextEdit'}: {'MOVED' if ok else 'DID NOT MOVE'} scrollY={y_after!r}")
     print(out)

@@ -49,6 +49,9 @@ public final class CGEventPoster: EventPoster {
 
     public static var canPost: Bool { CGPreflightPostEventAccess() }
 
+    /// One wheel line of the brain's scroll in pixels (src/freefall/act/events.py SCROLL_PX_PER_LINE).
+    static let pixelsPerLine = 40.0
+
     /// kCGMouseEventWindowUnderMousePointer(ThatCanHandleThisEvent).
     static let windowUnderPointer = CGEventField(rawValue: 91)!
     static let windowThatCanHandle = CGEventField(rawValue: 92)!
@@ -173,8 +176,11 @@ public final class CGEventPoster: EventPoster {
                 deliver(ev, target)
             }
         case .scroll:
-            let clamp = { (v: Double) in Int32(max(-10_000, min(10_000, v.rounded()))) }  // never traps on a wild value
-            guard let ev = CGEvent(scrollWheelEvent2Source: source, units: .line, wheelCount: 2, wheel1: clamp(Double(e.dy)), wheel2: clamp(Double(e.dx)), wheel3: 0) else {
+            // The brain sends wheel lines (40 px each, act/events.py SCROLL_PX_PER_LINE). Posted as lines, a page
+            // in Chrome moved 2-3 px per line (CI: "scroll 0 400" moved 15-34 px), so the planner scrolled again
+            // and again; posted as pixels, it moves the distance asked for.
+            let px = { (lines: Double) in Int32(max(-20_000, min(20_000, (lines * Self.pixelsPerLine).rounded()))) }
+            guard let ev = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: px(Double(e.dy)), wheel2: px(Double(e.dx)), wheel3: 0) else {
                 throw PostError.createFailed("scroll")
             }
             ev.location = point
