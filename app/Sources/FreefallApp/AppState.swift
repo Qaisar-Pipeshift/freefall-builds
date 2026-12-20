@@ -1276,6 +1276,8 @@ final class AppState: ObservableObject {
         s.early = waitingTalk
         waitingTalk = ClientSession.EarlyTalk()
         session = s
+        // Live talk running across a reconnect: the new session's frames reach the model too.
+        if let live = liveTalk { s.onScreenFrame = { [weak live] jpeg in live?.queueFrame(jpeg) } }
         s.start()
     }
 

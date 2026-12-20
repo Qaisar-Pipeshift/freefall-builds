@@ -169,6 +169,7 @@ public final class MicStreamer: MicrophoneStreaming {
         if voiceProcessing {
             do {
                 try startEngine(voice: true)
+                echoCancelsVoice = voiceFormat != nil
             } catch {
                 // The voice player on the microphone's engine kept it from
                 // starting (live talk: "Microphone unavailable", 2026-12-20).
@@ -176,6 +177,7 @@ public final class MicStreamer: MicrophoneStreaming {
                 // then plays on an engine of its own.
                 engine = AVAudioEngine()
                 voiceFormat = nil
+                echoCancelsVoice = false
                 try startEngine(voice: false)
             }
         } else {
@@ -221,6 +223,8 @@ public final class MicStreamer: MicrophoneStreaming {
     // MARK: Server voice (live talk)
 
     static let voiceRateDefault = 24_000
+    /// Live talk: the server's voice plays through this engine, where echo cancelling hears it.
+    public private(set) var echoCancelsVoice = false
     private let voicePlayer = AVAudioPlayerNode()
     private var voiceFormat: AVAudioFormat?
     private let voiceLock = NSLock()

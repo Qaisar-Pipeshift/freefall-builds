@@ -129,10 +129,17 @@ public enum FrameStack {
 public struct SpeechGate: Sendable {
     public enum Event: Equatable, Sendable { case started, stopped }
 
-    /// Above the floor by this much (dB) starts speech; the voice adds `duringVoice`.
+    /// Above the room's floor by this much (dB) starts speech; while the voice plays, `duringVoice` more.
     public var startOver: Double = 12
     public var duringVoice: Double = 8
-    /// Below floor + this (dB) for `endAfter` seconds ends it.
+    /// While the voice plays, speech must also beat the loudest of the voice's echo, as the microphone heard it
+    /// over the last `echoWindow` seconds, by this much (dB). The newest `startAfter` of audio is left out, so
+    /// the user's own first syllables never raise the bar against them.
+    public var overEcho: Double = 10
+    public var echoWindow: Double = 1.5
+    /// The first moments of each reply: its echo is being measured, so nothing cuts in yet.
+    public var voiceWarmup: Double = 0.3
+    /// Below floor + this (dB) for `endAfter` seconds ends speech.
     public var stayOver: Double = 6
     public var startAfter: Double = 0.12
     public var endAfter: Double = 0.6
@@ -141,21 +148,38 @@ public struct SpeechGate: Sendable {
     private var loudFor = 0.0
     private var quietFor = 0.0
     private var primed = false
+    private var clock = 0.0
+    private var voiceFor = 0.0
+    private var heard: [(t: Double, db: Double)] = []  // levels while the voice played, newest last
 
     public init() {}
 
+    /// The loudest echo heard long enough ago to be the voice, not a user who just started (dB; nil: none yet).
+    public var echo: Double? {
+        heard.filter { clock - $0.t >= startAfter + 0.04 }.map(\.db).max()
+    }
+
     /// One chunk of 16-bit PCM: its level, length in seconds, whether the model's voice is playing.
     public mutating func feed(level db: Double, seconds: Double, voicePlaying: Bool) -> Event? {
+        clock += seconds
         if !primed {
             floor = min(max(db, -90), -20)  // the room's own level from the first chunk, not an assumed one
             primed = true
-        } else if !speaking {
+        } else if !speaking && !voicePlaying {
             // The floor falls quickly and rises slowly, so it settles on the room, not on a voice.
-            let rate = db < floor ? 0.3 : 0.05
-            floor += (db - floor) * rate
+            floor += (db - floor) * (db < floor ? 0.3 : 0.05)
             floor = min(max(floor, -90), -20)
         }
-        let bar = floor + startOver + (voicePlaying ? duringVoice : 0)
+        var bar = floor + startOver
+        if voicePlaying {
+            voiceFor += seconds
+            if !speaking && loudFor == 0 { heard.append((clock, db)) }
+            heard.removeAll { clock - $0.t > echoWindow }
+            bar = voiceFor < voiceWarmup ? .infinity : max(floor + startOver + duringVoice, (echo ?? -120) + overEcho)
+        } else {
+            voiceFor = 0
+            heard.removeAll()
+        }
         if !speaking {
             loudFor = db > bar ? loudFor + seconds : 0
             if loudFor + 1e-9 >= startAfter {
@@ -216,6 +240,9 @@ public final class DuplexTalk: LiveTalkSession, @unchecked Sendable {
     public var onStopped: ((LiveTalkStop) -> Void)?
     /// Diagnostics for the app's log (when, never what).
     public var onLog: ((String) -> Void)?
+    /// A short live status for the popover, about once a second: what the model is doing and whether it
+    /// gets the screen ("speaking · screen ✓").
+    public var onStatus: ((String) -> Void)?
 
     private let mic: MicrophoneStreaming
     private let player: LiveVoicePlaying?
@@ -240,7 +267,11 @@ public final class DuplexTalk: LiveTalkSession, @unchecked Sendable {
     private var answeredAfterSpeech = false
     private var calls: [String] = []
     private var lastFrame: (image: CGImage, jpeg: String)?
+    private var lastFrameAt: TimeInterval = -1000
     private var unitFrames: [CGImage] = []
+    private var lastStatus = ""
+    private var statusAt: TimeInterval = -1000
+    private var voiceChunks = 0
     private var lastActivity: TimeInterval
     private var tasks: [Task<Void, Never>] = []
 
@@ -337,6 +368,7 @@ public final class DuplexTalk: LiveTalkSession, @unchecked Sendable {
             guard let self, self.isRunning, let img = FrameStack.decode(jpeg, maxEdge: Self.frameEdge),
                   let small = FrameStack.jpeg(img, quality: 0.7) else { return }
             self.lock.withLock {
+                self.lastFrameAt = self.now()
                 self.lastFrame = (img, small.base64EncodedString())
                 self.unitFrames.append(img)
                 if self.unitFrames.count > Self.stackFrames * 2 { self.unitFrames.removeFirst(self.unitFrames.count - Self.stackFrames * 2) }
@@ -383,7 +415,10 @@ public final class DuplexTalk: LiveTalkSession, @unchecked Sendable {
             case nil:
                 break
             }
-            return (chunk.base64EncodedString(), base, subs, event, voice)
+            // While its voice plays the model hears silence, unless the user really speaks over it: what is left
+            // of the echo (or all of it, where the voice plays outside echo cancelling) must never reach it.
+            let heard = voice && !gate.speaking ? Data(count: chunk.count) : chunk
+            return (heard.base64EncodedString(), base, subs, event, voice)
         }
         guard let step else { return }
         var append: [String: Any] = ["type": "input_audio_buffer.append", "audio": step.audio]
@@ -407,12 +442,22 @@ public final class DuplexTalk: LiveTalkSession, @unchecked Sendable {
     /// Four times a second: a turn the model left unanswered still reaches the planner; idle ends the session.
     func tick() {
         let t = now()
-        let (quiet, idle) = lock.withLock { () -> (Bool, Bool) in
+        let (quiet, idle, status) = lock.withLock { () -> (Bool, Bool, String?) in
             let q = turnOpen && !gate.speaking && !answeredAfterSpeech
                 && (speechEndedAt.map { t - $0 >= Self.quietHandoff } ?? false)
-            return (q, t - lastActivity >= idleTimeout)
+            var line: String?
+            if ready && t - statusAt >= 1 {
+                statusAt = t
+                let doing = t < voiceUntil ? "speaking" : gate.speaking ? "hearing you" : "listening"
+                let screen = t - lastFrameAt < 3 ? "screen ✓" : "no screen"
+                let echoNote = (player?.echoCancelsVoice ?? true) ? "" : " · headphones advised"
+                let s = "\(doing) · \(screen)\(echoNote)"
+                if s != lastStatus { lastStatus = s; line = s }
+            }
+            return (q, t - lastActivity >= idleTimeout, line)
         }
         if quiet { handoff(job: "") }
+        if let status { DispatchQueue.main.async { [weak self] in self?.onStatus?(status) } }
         if idle { stop(.idle) }
     }
 
@@ -463,6 +508,7 @@ public final class DuplexTalk: LiveTalkSession, @unchecked Sendable {
                 return !ready
             }
             if first {
+                onLog?("live talk: session ready, voice " + ((player?.echoCancelsVoice ?? false) ? "echo-cancelled" : "outside echo cancelling"))
                 DispatchQueue.main.async { [weak self] in
                     self?.onReady?()
                     if self?.player != nil { self?.onVoice?() }
@@ -477,12 +523,15 @@ public final class DuplexTalk: LiveTalkSession, @unchecked Sendable {
             handoff(job: "")
         case "response.output_audio.delta":
             guard let b64 = e["delta"] as? String, let pcm = Data(base64Encoded: b64), !pcm.isEmpty else { return }
-            let rate = lock.withLock { () -> Int in
+            let (rate, first) = lock.withLock { () -> (Int, Bool) in
                 let t = now()
+                let started = t >= voiceUntil
                 voiceUntil = max(voiceUntil, t) + Double(pcm.count / 2) / Double(voiceRate)
                 lastActivity = t
-                return voiceRate
+                voiceChunks += 1
+                return (voiceRate, started)
             }
+            if first { onLog?("live talk: voice starts") }
             player?.playVoice(pcm, rate: rate)
         case "response.function_call_arguments.done":
             guard let call = e["call_id"] as? String else { return }

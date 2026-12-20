@@ -177,6 +177,24 @@ public final class CGEventPoster: EventPoster {
                 throw PostError.createFailed("scroll")
             }
             ev.location = point
+            if case .process(let pid) = target {
+                // Background: a scroll posted to a process carries no window, and a web page (Chromium) drops
+                // it, so the page never moved while the line reported ok (user report 2026-12-20). Aim it like
+                // a click: at the window under the point, with the pointer moved there first, since the page
+                // scrolls whatever is under the pointer.
+                if QuietInput.isWebApp(pid), let w = QuietInput.window(pid: pid, at: point), QuietInput.aim(ev, at: point, pid: pid, window: w) {
+                    if lastPoint[target] != point,
+                       let there = QuietInput.mouse(.mouseMoved, at: point, button: .left, clicks: 0, pid: pid, window: w) {
+                        tag(there, flags: 0)
+                        deliver(there, target)
+                        usleep(15_000)
+                    }
+                } else if let wid = Self.windowID(pid: pid, at: point) {
+                    ev.setIntegerValueField(Self.windowUnderPointer, value: Int64(wid))
+                    ev.setIntegerValueField(Self.windowThatCanHandle, value: Int64(wid))
+                }
+                lastPoint[target] = point
+            }
             tag(ev, flags: e.flags)
             deliver(ev, target)
         }

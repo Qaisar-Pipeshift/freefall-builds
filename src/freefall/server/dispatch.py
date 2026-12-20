@@ -82,6 +82,10 @@ READS_ITS_FRAME = frozenset({"inspect"})
 
 
 def stale(cmd, frame, latest, now):
+    if cmd.verb == "scroll" and latest is not None and latest is not frame:
+        # A scroll cannot hit the wrong thing: a page that moved or finished loading under it is not stale.
+        # Only another display (or a resized one) is.
+        return (frame.width, frame.height, frame.meta.get("display")) != (latest.width, latest.height, latest.meta.get("display"))
     if cmd.verb in ELEMENT_REF_VERBS:
         return False  # the client re-reads the element itself before acting
     if cmd.verb in READS_ITS_FRAME:
@@ -656,7 +660,10 @@ class SessionBrain(Brain):
                 timing.dispatched_t = s.clock.now()
                 timing.extra["error"] = "stale_target"
                 self.confirmed.append(f"{cmd.as_written} (error: stale_target)")
-                self.feedback.append(f"{cmd.as_written} failed: stale_target")
+                self.feedback.append(
+                    f"{cmd.as_written} was not run: the screen changed under it after your screenshot (stale_target). "
+                    "Look at the new screenshot and carry on from there; do not start over."
+                )
                 self._finish_timing(timing)
             else:
                 await super()._dispatch(cmd, timing, frame, assessment, plan)

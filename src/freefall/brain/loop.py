@@ -61,7 +61,7 @@ from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
-from .prompt import build_context, system_prompt
+from .prompt import build_context, system_prompt, STEER_NOTE
 from .stream_guard import StreamGuard
 
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
@@ -441,6 +441,8 @@ class Brain:
         # no done is judged from, a frame that arrived before the hold.
         self.frames_held = frames_held
         self._verify_held: str | None = None  # why the last done check was not judged
+        self._steer_adds = 0  # spoken requests not yet answered with a task add
+        self.queued_for_user: list[int] = []  # tasks the user asked for during this run, in order
         self.frame_ready = frame_ready
         # Reads and activates the frontmost app (act/focus.py); the CLI sets
         # it in live mode. None: keyboard lines are never refocused.
@@ -586,6 +588,15 @@ class Brain:
         # reads the same time as the close on a 15.6 ms Windows clock). Any
         # other key at or after the close is a takeover.
         return at < self._answered_t or (keycode in RETURN_KEYCODES and at - self._answered_t < ANSWER_GRACE_S)
+
+    def steer(self, text: str) -> None:
+        """The user spoke while this task runs (push to talk or live talk). The next turn plans with it at once:
+        it may correct this task, queue a separate one (task add, run right after), or stop it. Not a takeover:
+        no keyboard is in the way, so the run does not wait for the user to be idle."""
+        self.feedback.append(STEER_NOTE.format(text=" ".join(text.split())[:500]))
+        self._steer_adds += 1
+        self._log("steer")
+        self.interrupt("spoken")
 
     def interrupt(self, reason: str = "user input", keycode: int | None = None, at: float | None = None) -> None:
         """Called from the input monitor (on the loop) when the user takes
@@ -1715,6 +1726,9 @@ class Brain:
         op = cmd.args["op"]
         if op == "add":
             t = self.tasks.add(cmd.args["text"])
+            if self._steer_adds > 0:  # the separate request the user said during this run: it runs right after
+                self._steer_adds -= 1
+                self.queued_for_user.append(t.id)
             if self.note_task_id is not None and t.status == "active":
                 self.note_task_id = t.id
             self.feedback.append(f"task #{t.id} added ({t.status})")
@@ -2827,7 +2841,8 @@ class Brain:
                     if not self.cfg.dry_run and turn < self.cfg.max_turns:
                         self.print(f"not done yet: step_done p={p:.2f} < {self.cfg.done_threshold}, continuing")
                         self.feedback.append(
-                            f"Verifier thinks the task is not done yet (p={p:.2f}). Check the screen and continue."
+                            f"Verifier thinks the task is not done yet (p={p:.2f}). Look at the screen and continue from "
+                            "there: do not start over or reopen what is already open."
                         )
                         self._done_summary = None
                         continue

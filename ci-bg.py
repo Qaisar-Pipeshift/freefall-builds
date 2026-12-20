@@ -1,4 +1,5 @@
-"""Background mode on a real Mac: click a chat box in Chrome, type, press Return, and see whether the page sent it.
+"""Background mode on a real Mac: click a chat box in Chrome, type, press Return, and see whether the page sent it;
+then scroll a long page and see whether the page moved.
 
 Chrome stands in for Slack and other web-based apps. The page reports to this script, so "sent" is what the page did,
 not what Freefall thinks it did. No key, no model, nothing from outside this machine.
@@ -25,10 +26,16 @@ b.onkeydown=e=>{say('key',e.key); if(e.key==='Enter'){e.preventDefault(); say('s
 say('ready',[screenX,screenY,outerHeight-innerHeight,innerWidth]);</script>"""
 
 
+SCROLL_PAGE = """<!doctype html><title>Long page</title><body style="margin:0;font-family:sans-serif"><h1>Long page</h1>
+<div style="height:6000px;background:linear-gradient(#fff,#88f)"></div><script>
+const say=(k,v)=>fetch('/'+k,{method:'POST',body:JSON.stringify(v)}); addEventListener('scroll',()=>say('scrolled',scrollY));
+say('ready',[screenX,screenY,outerHeight-innerHeight,innerWidth]);</script>"""
+
+
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         kind = self.path.strip("/")
-        body = (PAGE % (kind, KINDS[kind])).encode() if kind in KINDS else b""
+        body = (PAGE % (kind, KINDS[kind])).encode() if kind in KINDS else SCROLL_PAGE.encode() if kind == "scroll" else b""
         self.send_response(200 if body else 404)
         self.send_header("content-type", "text/html; charset=utf-8")
         self.end_headers()
@@ -105,6 +112,40 @@ for kind in KINDS:
         print("page saw:", got[-12:])
         run("screencapture", "-x", f"shots-bg/{kind}-{'front' if front else 'behind'}.png", timeout=10)
 print(f"\nBACKGROUND: {4 - failed}/4 sent")
+
+# Scrolling: the page reports its own scrollY, so "moved" is what the page did, not what Freefall reported.
+moved = 0
+for front in (False, True):
+    got.clear()
+    run("pkill", "-x", "Google Chrome")
+    time.sleep(1.5)
+    app = subprocess.Popen(
+        ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", f"--user-data-dir=/tmp/chrome-scroll-{front}",
+         "--no-first-run", "--no-default-browser-check", "--disable-sync", "--use-mock-keychain", "--password-store=basic",
+         "--window-position=80,60", "--window-size=800,560", "--app=http://127.0.0.1:8899/scroll"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, start_new_session=True)
+    ready = wait("ready", 40)
+    if not ready:
+        print("scroll page never opened", flush=True)
+        continue
+    time.sleep(2)
+    bring = f'tell application "System Events" to set frontmost of first process whose unix id is {app.pid} to true'
+    print("front:", run("osascript", "-e", bring, timeout=15) if front else run("open", "-a", "TextEdit", timeout=20), flush=True)
+    time.sleep(2)
+    x, y, bar, width = ready
+    gx, gy = x + width / 2, y + bar + 250
+    frame = run(CLIENT, "hit", "--app", "Google Chrome", "100", "100")
+    m = re.search(r"global \D*([\d.]+)\D+([\d.]+)", frame)
+    k = 100 / float(m.group(1)) if m else 1.0
+    got.clear()
+    out = run(CLIENT, "act", "--mode", "background", f"scroll {gx * k:.0f} {gy * k:.0f} 0 400")
+    y_after = wait("scrolled", 3)
+    ok = y_after is not None and float(y_after) > 0
+    moved += ok
+    print(f"\n=== scroll, Chrome {'in front' if front else 'behind TextEdit'}: {'MOVED' if ok else 'DID NOT MOVE'} scrollY={y_after!r}")
+    print(out)
+    run("screencapture", "-x", f"shots-bg/scroll-{'front' if front else 'behind'}.png", timeout=10)
+print(f"\nBACKGROUND SCROLL: {moved}/2 moved")
 run("pkill", "-x", "Google Chrome")
 import os
 

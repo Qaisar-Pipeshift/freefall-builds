@@ -278,6 +278,7 @@ final class FakeVoicePlayer: LiveVoicePlaying, @unchecked Sendable {
     var flushes: Int { lock.withLock { _flushes } }
     func playVoice(_ pcm: Data, rate: Int) { lock.withLock { _played.append(pcm.count); _rates.append(rate) } }
     func flushVoice() { lock.withLock { _flushes += 1 } }
+    var echoCancelsVoice: Bool { true }
 }
 
 final class LiveEventCounter: @unchecked Sendable {

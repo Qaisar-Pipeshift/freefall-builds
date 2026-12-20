@@ -727,10 +727,16 @@ class Session:
                 failure = "Heard stop. Could not stop the task."
                 await self.stop()
                 return
-            if live_talk and self.turn_busy():
-                # Live talk: the conversation goes on while a task runs. A sentence then is not a new task
-                # (it would be refused as busy, an error each time the user speaks); "stop" was handled above.
-                return
+            if self.turn_busy():
+                b = self.planning
+                if b is not None and not b.cfg.guide:
+                    # Said while a task runs: the running plan takes it (correct, queue or stop) instead of
+                    # refusing it as busy ("Speech recognized. Task did not start.", 2026-12-20).
+                    b.steer(text)
+                    log("push to talk: heard while a task runs, given to it")
+                    return
+                if live_talk:
+                    return  # an instant command or Live act holds the turn: the conversation goes on
             if not self.guard_tripped():
                 # spoken by the user; the flag only when set, so start's other callers and stand-ins see no change
                 await self.start(text, user=True, **({"live_talk": True} if live_talk else {}))
@@ -1383,6 +1389,26 @@ class Session:
         self.current = None
         await self.publish_tasks(t.id, candidate)
         await self.label("Listening")
+        queued = list(getattr(b, "queued_for_user", ())) if t.id not in self.stopped else []
+        if queued:
+            asyncio.get_running_loop().create_task(self._start_queued(queued))
+
+    async def _start_queued(self, ids: list[int]) -> None:
+        """Requests the user made while the last task ran, queued by its planner: the first starts now (the
+        rest stay on the list). Waits for that task's job to finish first."""
+        for _ in range(100):
+            if not self.turn_busy():
+                break
+            await asyncio.sleep(0.05)
+        for tid in ids:
+            t = self.tasks.get(tid)
+            if t is None or t.status == "done":
+                continue
+            try:
+                await self.start(t.title, user=True, key=tid)
+            except Exception as exc:  # busy again, no key...: the task stays on the list for the user
+                log(f"queued task {tid} not started: {type(exc).__name__}")
+            return
 
     async def task_crashed(self, t, exc: Exception) -> None:
         """An unexpected exception ended the task: name it instead of a bare "Task failed"."""

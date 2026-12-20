@@ -81,6 +81,37 @@ import Testing
         #expect(SpeechGate.level(Data(count: 1920)) == -120)
     }
 
+    @Test func echoOfTheVoiceNeverCountsAsTheUser() {
+        var g = SpeechGate()
+        for _ in 0..<25 { _ = g.feed(level: -60, seconds: 0.04, voicePlaying: false) }  // a quiet room
+        // No echo cancelling: the voice comes back loud (-30 dB), steadily. It never starts "speech".
+        var started = false
+        for _ in 0..<50 { if g.feed(level: -30, seconds: 0.04, voicePlaying: true) == .started { started = true } }
+        #expect(!started && (g.echo ?? -120) > -33)
+        // The user, 15 dB over that echo, does.
+        var cut = false
+        for _ in 0..<5 { if g.feed(level: -15, seconds: 0.04, voicePlaying: true) == .started { cut = true } }
+        #expect(cut)
+    }
+
+    @Test func whileTheVoicePlaysTheModelHearsSilence() throws {
+        let mic = FakeLiveMic(), socket = FakeLiveSocket()
+        let live = DuplexTalk(mic: mic, socket: socket, player: FakeVoicePlayer())
+        try live.start()
+        live.handle(Data(#"{"type":"session.created","session":{}}"#.utf8))
+        for _ in 0..<25 { mic.onChunk?(Self.pcm(level: -60)) }
+        live.drain()
+        let voice = Data(count: 96000).base64EncodedString()  // 2 s of voice
+        live.handle(Data(#"{"type":"response.output_audio.delta","delta":"\#(voice)"}"#.utf8))
+        let before = Self.events(socket).count
+        for _ in 0..<10 { mic.onChunk?(Self.pcm(level: -35)) }  // its echo
+        live.drain()
+        let sent = Self.events(socket).dropFirst(before).compactMap { $0["audio"] as? String }
+        #expect(sent.count == 10)
+        #expect(sent.allSatisfy { Data(base64Encoded: $0) == Data(count: 1920) })  // silence, not the echo
+        live.stop()
+    }
+
     @Test func micAndScreenFlowOnlyAfterTheSessionStarts() throws {
         let mic = FakeLiveMic(), socket = FakeLiveSocket(), player = FakeVoicePlayer()
         let live = DuplexTalk(mic: mic, socket: socket, player: player)

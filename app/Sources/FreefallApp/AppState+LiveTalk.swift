@@ -43,6 +43,10 @@ extension AppState {
             // Straight to the model: microphone, live screen and its voice on one socket.
             let duplex = DuplexTalk(mic: mic, socket: socket, player: mic)
             duplex.onLog = { [weak self] m in DispatchQueue.main.async { self?.session?.events.log(m) } }
+            duplex.onStatus = { [weak self, weak duplex] line in
+                guard let self, let duplex, self.liveTalk === duplex else { return }
+                self.liveTalkDetail = line  // the popover's live line: "speaking · screen ✓"
+            }
             live = duplex
         } else {
             live = LiveTalk(mic: mic, socket: socket,

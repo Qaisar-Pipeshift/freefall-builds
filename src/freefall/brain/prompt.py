@@ -68,6 +68,7 @@ How to work:
 - Start with the single most useful command immediately; speed matters.
 - Emit only the next few commands you are confident about (at most 6), then stop. You will get a fresh screenshot showing the result.
 - End the turn after anything that changes the screen a lot (opening an app, loading a page, a dialog).
+- When a line fails, is not run, or the task is not done yet, carry on from what the screenshot shows now. Never start the task over, and never open again a window, tab, page or app that is already open for it.
 {shortcuts}
 - Click the center of targets. Never guess coordinates outside the screenshot.
 {draw_in_app}
@@ -148,6 +149,13 @@ LIVE_TALK_HINT = (
     "computer, do it. Otherwise (a question, small talk, thinking aloud, words meant for someone else, or a job that "
     'is already done) write only done "nothing to do" and no other line: no answer card, no say, no typing. Never '
     "type a reply to the user into any app."
+)
+# The user spoke (push to talk or live talk) while a planned task runs: the running plan gets it, not "busy".
+STEER_NOTE = (
+    'The user just said, while you work on this task: "{text}". If it changes, corrects or adds to this task, follow '
+    "it from the current screen. If it is a separate request, add it with task add \"...\" and finish this task "
+    'first: it runs right after. If they asked you to stop, write done "stopped by the user". If it is not a request '
+    "(small talk, thinking aloud), ignore it and carry on."
 )
 BACKGROUND_HINT = (
     "Mode: background. You act inside app windows while the user keeps their own pointer and keyboard focus. "

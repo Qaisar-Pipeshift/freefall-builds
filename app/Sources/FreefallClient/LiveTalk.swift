@@ -253,6 +253,8 @@ public protocol LiveVoicePlaying: AnyObject {
     func playVoice(_ pcm: Data, rate: Int)
     /// Drop everything queued or playing (the user cut in).
     func flushVoice()
+    /// The voice plays where the microphone's echo cancelling hears it (false: on a separate engine).
+    var echoCancelsVoice: Bool { get }
 }
 
 // MARK: - LiveTalk

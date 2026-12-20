@@ -89,6 +89,18 @@ enum QuietInput {
         return e
     }
 
+    /// Aims an event at `w` the way a web page needs it (window under the pointer and the place inside it),
+    /// like `mouse` does for clicks. False when the window-relative place cannot be set (a later macOS).
+    @discardableResult
+    static func aim(_ e: CGEvent, at p: CGPoint, pid: pid_t, window w: Window) -> Bool {
+        guard let setLocation else { return false }
+        e.location = p
+        e.setIntegerValueField(.eventTargetUnixProcessID, value: Int64(pid))
+        for field: UInt32 in [51, 91, 92] { e.setIntegerValueField(CGEventField(rawValue: field)!, value: Int64(w.id)) }
+        setLocation(e, CGPoint(x: p.x - w.origin.x, y: p.y - w.origin.y))
+        return true
+    }
+
     /// Lets the window take keys as if it were the active one. Nothing is
     /// raised, the front app stays in front and keeps the user's keyboard.
     /// `active` false takes it back, once the task is over.
