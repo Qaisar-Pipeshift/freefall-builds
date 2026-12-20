@@ -260,6 +260,8 @@ public final class DuplexTalk: LiveTalkSession, @unchecked Sendable {
     public var onLog: ((String) -> Void)?
     /// A short live status for the popover, about once a second ("speaking · screen ✓").
     public var onStatus: ((String) -> Void)?
+    /// What the model said in one answer, once that answer ends (its transcript).
+    public var onTranscript: ((String) -> Void)?
 
     private let mic: MicrophoneStreaming
     private let player: LiveVoicePlaying?
@@ -294,6 +296,7 @@ public final class DuplexTalk: LiveTalkSession, @unchecked Sendable {
     private var unitFrames: [CGImage] = []
     private var decoding = false
     private var inFlight = 0
+    private var said: [(id: String, text: String)] = []  // transcripts of answers in progress (newest last, bounded)
     private var lastStatus = ""
     private var statusAt: TimeInterval = -1000
     private var lastActivity: TimeInterval
@@ -621,6 +624,13 @@ public final class DuplexTalk: LiveTalkSession, @unchecked Sendable {
             guard play else { return }
             if first { onLog?("live talk: voice starts") }
             player?.playVoice(pcm, rate: rate)
+        case "response.output_audio_transcript.delta":
+            guard let delta = e["delta"] as? String, !delta.isEmpty else { return }
+            let id = Self.responseID(e) ?? ""
+            lock.withLock {
+                if let i = said.firstIndex(where: { $0.id == id }) { said[i].text += delta } else { said.append((id, delta)) }
+                if said.count > 8 { said.removeFirst(said.count - 8) }
+            }
         case "response.function_call_arguments.done":
             guard let call = e["call_id"] as? String else { return }
             var query = ""
@@ -634,6 +644,12 @@ public final class DuplexTalk: LiveTalkSession, @unchecked Sendable {
             }
             modelTookTheTurn(job: query)
         case "response.done":
+            let doneID = Self.responseID(e) ?? ""
+            let words = lock.withLock { () -> String? in
+                guard let i = said.firstIndex(where: { $0.id == doneID }) else { return nil }
+                return said.remove(at: i).text
+            }
+            if let words, !words.isEmpty { DispatchQueue.main.async { [weak self] in self?.onTranscript?(words) } }
             let status = (e["response"] as? [String: Any])?["status"] as? String
             if let status, status != "completed" {
                 let id = Self.responseID(e)
