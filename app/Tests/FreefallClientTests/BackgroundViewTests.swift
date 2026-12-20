@@ -81,7 +81,8 @@ import Testing
         #expect(box.requests == [herdr])
 
         let before = mach_absolute_time()
-        try #require(box.pending)(true)
+        let answer = try #require(box.pending)
+        answer(true)
         drain(c)
         c.queue.sync { try? frame(c, displayTime: before) }  // captured before the switch was live: dropped
         #expect(box.frames.count == 1)
@@ -92,7 +93,8 @@ import Testing
         c.showOnly(nil)
         drain(c)
         #expect(box.requests == [herdr, nil])
-        try #require(box.pending)(true)
+        let answerBack = try #require(box.pending)
+        answerBack(true)
         drain(c)
         c.queue.sync { try? frame(c, displayTime: mach_absolute_time()) }
         #expect(box.frames.count == 3 && box.frames[2].app == nil)
@@ -103,7 +105,8 @@ import Testing
         let herdr = ScreenCapturer.ShownApp(pid: 20, name: "Herdr")
         c.showOnly(herdr)
         drain(c)
-        try #require(box.pending)(false)
+        let answer = try #require(box.pending)
+        answer(false)
         drain(c)
         c.queue.sync { try? frame(c) }
         #expect(box.frames.count == 1 && box.frames[0].app == nil)  // still the whole display, and labelled so
