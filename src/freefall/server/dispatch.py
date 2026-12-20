@@ -81,13 +81,20 @@ def crop_png(frame, a):
 READS_ITS_FRAME = frozenset({"inspect"})
 
 
+def view(frame):
+    """What a frame's pixels stand for: its size, display, and the one app it shows (Background, when the app
+    worked in is behind the user's windows; None: the whole screen). A point planned on one view means
+    something else on another."""
+    return (frame.width, frame.height, frame.meta.get("display"), frame.meta.get("app"))
+
+
 def stale(cmd, frame, latest, now):
     if latest is None:
         return False  # no newer frame to compare with
     if cmd.verb == "scroll" and latest is not frame:
         # A scroll cannot hit the wrong thing: a page that moved or finished loading under it is not stale.
         # Only another display (or a resized one) is.
-        return (frame.width, frame.height, frame.meta.get("display")) != (latest.width, latest.height, latest.meta.get("display"))
+        return view(frame) != view(latest)
     if cmd.verb in ELEMENT_REF_VERBS:
         return False  # the client re-reads the element itself before acting
     if cmd.verb in READS_ITS_FRAME:
@@ -95,11 +102,7 @@ def stale(cmd, frame, latest, now):
     point = target(cmd, frame)
     if not point or latest is frame or now - frame.t <= 1.5:
         return False
-    if (frame.width, frame.height, frame.meta.get("display")) != (
-        latest.width,
-        latest.height,
-        latest.meta.get("display"),
-    ):
+    if view(frame) != view(latest):
         return True
     if frame.jpeg == latest.jpeg:
         return False

@@ -68,6 +68,7 @@ usage: freefall-client <command> [options]
   draw-shots    render every drawing over FixtureApp offscreen (PNG files)
   doctor       check permissions and displays
   update       check, download, install or roll back an update
+  viewcheck    Background view of an app behind other windows (--app NAME --probe X,Y,W,H [--out DIR])
   livecheck    live talk end to end against a duplex model server (LIVE_URL, LIVE_TOKEN; --wav QUESTION.wav)
 """
 
@@ -130,6 +131,8 @@ case "draw-shots":
     DrawShotsCommand.run(args)
 case "update":
     UpdateCommand.run(args)
+case "viewcheck":
+    ViewCheck.run(args)
 case "livecheck":
     LiveCheck.run(args)
 case "-h", "--help", "help":

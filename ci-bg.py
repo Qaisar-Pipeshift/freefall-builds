@@ -31,11 +31,16 @@ SCROLL_PAGE = """<!doctype html><title>Long page</title><body style="margin:0;fo
 const say=(k,v)=>fetch('/'+k,{method:'POST',body:JSON.stringify(v)}); addEventListener('scroll',()=>say('scrolled',scrollY));
 say('ready',[screenX,screenY,outerHeight-innerHeight,innerWidth]);</script>"""
 
+# One colour edge to edge, so a probe of the page can tell it from anything that covers it.
+GREEN_PAGE = """<!doctype html><title>Green page</title><body style="margin:0;background:#00b050"><script>
+fetch('/ready',{method:'POST',body:JSON.stringify([screenX,screenY,outerHeight-innerHeight,innerWidth])});</script>"""
+
 
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         kind = self.path.strip("/")
-        body = (PAGE % (kind, KINDS[kind])).encode() if kind in KINDS else SCROLL_PAGE.encode() if kind == "scroll" else b""
+        pages = {"scroll": SCROLL_PAGE, "green": GREEN_PAGE}
+        body = (PAGE % (kind, KINDS[kind])).encode() if kind in KINDS else pages.get(kind, "").encode()
         self.send_response(200 if body else 404)
         self.send_header("content-type", "text/html; charset=utf-8")
         self.end_headers()
@@ -153,3 +158,44 @@ import os
 
 sys.stdout.flush()
 os._exit(0)
+
+# Background view: Chrome (a green page) covered by a TextEdit window. The whole display shows TextEdit at the probe;
+# Background's view of the app worked in shows Chrome alone, at its place, so the probe must be green there.
+got.clear()
+run("pkill", "-x", "Google Chrome")
+time.sleep(1.5)
+app = subprocess.Popen(
+    ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "--user-data-dir=/tmp/chrome-view",
+     "--no-first-run", "--no-default-browser-check", "--disable-sync", "--use-mock-keychain", "--password-store=basic",
+     "--window-position=80,60", "--window-size=800,560", "--app=http://127.0.0.1:8899/green"],
+    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, start_new_session=True)
+ready = wait("ready", 40)
+view_ok = False
+if not ready:
+    print("green page never opened", flush=True)
+else:
+    time.sleep(2)
+    cover = (
+        'tell application "TextEdit"\nactivate\nmake new document\n'
+        "set bounds of front window to {40, 40, 940, 700}\nend tell"
+    )
+    print("cover:", run("osascript", "-e", cover, timeout=20), flush=True)
+    time.sleep(2)
+    x, y, bar, width = ready
+    probe = f"{x + 200},{y + bar + 150},200,150"  # inside the page, under the TextEdit window
+    out = run(CLIENT, "viewcheck", "--app", "Google Chrome", "--probe", probe, "--out", "shots-bg", timeout=60)
+    print(out)
+
+    def rgb(label):
+        m = re.search(label + r": .*probe rgb=(\d+),(\d+),(\d+)", out)
+        return tuple(map(int, m.groups())) if m else None
+
+    def green(c):
+        return c is not None and c[1] > 140 and c[0] < 90 and c[2] < 130
+
+    whole, alone = rgb("WHOLE"), rgb("ALONE")
+    view_ok = green(alone)
+    print(f"\n=== view: whole display at the probe {whole} ({'covered' if whole and not green(whole) else 'NOT covered'}), "
+          f"app alone {alone} ({'the page' if view_ok else 'NOT the page'})")
+    run("screencapture", "-x", "shots-bg/view-screen.png", timeout=10)
+print(f"\nBACKGROUND VIEW: {'shows the covered app' if view_ok else 'FAILED'}")

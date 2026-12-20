@@ -116,9 +116,9 @@ REFUSED_TURNS_LIMIT = 3
 REFUSED_STUCK = "every line was refused"
 # Told after an app opened in Background mode (the client said `open: app`).
 BACKGROUND_OPENED = (
-    "{line} ran. In Background mode the app opens but stays behind the window in front, so the screenshot "
-    "may still show another app in front: that is expected. Keys and typing now go to it. Do not open it "
-    "again to bring it forward; carry on with the task, or write done if opening it was the task."
+    "{line} ran. In Background mode the app opens but stays behind the window in front; while you work in it "
+    "the screenshot shows that app alone (it may take a moment to appear). Keys and typing now go to it. Do not "
+    "open it again to bring it forward; carry on with the task, or write done if opening it was the task."
 )
 # How often a wait for the screen checks Esc twice (the kill switch).
 KILL_POLL_S = 0.05
@@ -281,6 +281,18 @@ SYSTEM_COMBOS_MACOS = [
     {"control", "f8"},
 ]
 
+# Background mode on macOS: shortcuts that minimise, hide or switch windows. The user's windows stay as
+# they are; the screenshot already shows the app worked in (a planner minimised the user's window with
+# cmd+m to see an app behind it, 2026-12-20 Herdr run).
+WINDOW_COMBOS_MACOS = [
+    {"cmd", "m"},
+    {"cmd", "option", "m"},
+    {"cmd", "h"},
+    {"cmd", "option", "h"},
+    {"cmd", "`"},
+    {"cmd", "shift", "`"},
+]
+
 # Shortcuts the system handles, not the app in front, per platform. Key names
 # are the parsed ones: win and super are `cmd`, alt is `option`, ctrl is
 # `control`. control+space is left out on purpose: in an editor it is the
@@ -344,6 +356,13 @@ def global_shortcut(cmd: Command, platform: str | None = None) -> bool:
         return False
     keys = chord_keys(cmd.args["keys"])
     return keys in GLOBAL_COMBOS[resolve_platform(platform)]
+
+
+def window_shortcut(cmd: Command, platform: str | None = None) -> bool:
+    """True for a `press` that minimises, hides or switches windows on macOS (Background refuses it)."""
+    if cmd.verb != "press" or resolve_platform(platform) != "macos":
+        return False
+    return chord_keys(cmd.args["keys"]) in WINDOW_COMBOS_MACOS
 
 
 def same_app(opened: str, front: str) -> bool:
@@ -471,6 +490,7 @@ class Brain:
         # None = no tables here, coordinates only.
         self.elements = elements
         self.table = None  # the table shown to the model this turn
+        self.table_shown_alone = False  # its frame shows only the table's app (Background, app behind)
         # Where the pointer and keyboard focus will be once the lines assessed
         # so far have run (safety gate targets, `_plan`), and where the
         # held mouse button went down.
@@ -719,7 +739,11 @@ class Brain:
         if (
             self.cfg.background
             and not self._releasing
-            and (self._refused_turn or global_shortcut(cmd, self.cfg.platform))
+            and (
+                self._refused_turn
+                or global_shortcut(cmd, self.cfg.platform)
+                or window_shortcut(cmd, self.cfg.platform)
+            )
         ):
             return True
         if (
@@ -791,6 +815,16 @@ class Brain:
                     self._finish_timing(timing)
                     return
                 self.confirmed.append(f"{cmd.as_written} (refused: background mode)")
+                if window_shortcut(cmd, self.cfg.platform):
+                    self.feedback.append(
+                        f"{cmd.as_written} refused: in Background mode the user's windows are never minimised, hidden "
+                        "or switched. While you work in an app behind them, the screenshot shows that app alone and "
+                        "clicks, scrolls and keys reach it there. The rest of that turn was skipped."
+                    )
+                    self.print(f"  REFUSED {cmd.raw}: background mode (windows)")
+                    self._log("background_refused", line=cmd.raw)
+                    self._finish_timing(timing)
+                    return
                 can_open = self.cfg.app_client and resolve_platform(self.cfg.platform) == "macos"
                 how = (
                     'To launch or switch to an app write open "App Name".'
@@ -919,6 +953,8 @@ class Brain:
         "Send" through. Such a click is judged from the screenshot alone."""
         if not table.app:
             return True  # a session bound to one app
+        if self.table_shown_alone:
+            return True  # Background: the frame shows that app alone, and clicks go to it
         front = (self.frontmost_app() or "").strip().lower()
         return front in (table.app.strip().lower(), "freefall")  # Freefall's own box covers nothing
 
@@ -1853,6 +1889,13 @@ class Brain:
         # after the frame); none when the client sends no tables or its newest
         # one is for another frame size.
         self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
+        shown = frame.meta.get("app")
+        self.table_shown_alone = bool(
+            self.table is not None
+            and self.table.app
+            and isinstance(shown, str)
+            and shown.strip().lower() == self.table.app.strip().lower()  # both the client's name for the app
+        )
         # A new turn: lines that move focus have run, and client_focus() reads
         # their time against the client's reports instead.
         self._client_stale = False

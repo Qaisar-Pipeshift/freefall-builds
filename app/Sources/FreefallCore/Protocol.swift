@@ -469,8 +469,13 @@ public struct FrameMeta: Codable, Equatable, Sendable {
     /// ts). The brain counts a frame captured after a command's `at` as
     /// showing it, even when the frame arrives before the acknowledgement.
     public var captured: Double?
+    /// Background mode: the one app the frame shows (the app worked in, behind the user's windows, at its
+    /// place on the display); nil: everything on the display. A point planned on one view means another
+    /// thing on the other, so the brain never runs it across a change.
+    public var app: String?
     public init(seq: UInt32, width: Int, height: Int, display: UInt32, scale: Double, changedRect: [Int]?, region: [Double]? = nil,
-                windows: Int? = nil, captured: Double? = nil) {
+                windows: Int? = nil, captured: Double? = nil, app: String? = nil) {
+        self.app = app
         self.seq = seq
         self.width = width
         self.height = height

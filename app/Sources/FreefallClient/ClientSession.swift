@@ -232,6 +232,34 @@ public final class ClientSession {
         if let front, front != me, front != pid, front != frontAtAction { return nil }
         return pid
     }
+    /// Background mode: the app frames show alone (the app worked in while another app is in front of it),
+    /// or nil for the whole display (ScreenCapturer.showOnly). Shown only what the planner can act in, so a
+    /// point it picks is a point in that app: the executor aims there (Executor.shownPID).
+    func shownApp() -> ScreenCapturer.ShownApp? {
+        guard config.mode == .background, config.targetApp == nil, !config.isPrivate, let pid = executor.lastPID,
+              let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated, let name = app.localizedName,
+              !HiddenApps.owns(pid, in: config.capture.hiddenApps), QuietInput.window(pid: pid, at: nil) != nil,
+              let shown = Self.shownApp(lastPID: pid, actedAgo: clock.now() - lastActedAt, planning: planning,
+                                       front: Apps.frontmost?.processIdentifier, frontAtAction: frontAtAction,
+                                       me: ProcessInfo.processInfo.processIdentifier) else { return nil }
+        return ScreenCapturer.ShownApp(pid: shown, name: name)
+    }
+
+    /// The rule behind shownApp(), apart from the live process checks: the app worked in (workingApp, and
+    /// through any wait while a task runs) when another app is in front of it. In front itself, the whole
+    /// display shows it anyway.
+    static func shownApp(lastPID: pid_t?, actedAgo: Double, planning: Bool, front: pid_t?, frontAtAction: pid_t?,
+                         me: pid_t) -> pid_t? {
+        guard let pid = workingApp(lastPID: lastPID, actedAgo: planning ? 0 : actedAgo, front: front,
+                                   frontAtAction: frontAtAction, me: me), front != pid else { return nil }
+        return pid
+    }
+
+    func updateShownApp() {
+        guard config.mode == .background, let c = capturer else { return }
+        c.showOnly(shownApp())
+    }
+
     var stateTimer: Timer?
     /// The brain answered session.created and, for the brain the app
     /// started, proved it holds the owner token. Until then nothing leaves
@@ -460,6 +488,7 @@ public final class ClientSession {
             guard let self else { return }
             self.restingTicks += 1
             if self.resting, self.restingTicks % 10 != 0 { return }
+            self.updateShownApp()
             self.publishState()
         }
         return true
@@ -496,7 +525,8 @@ public final class ClientSession {
                 if isPrivate {  // only the shared app is in the picture: hidden wins over shared
                     return HiddenApps.owns(shared.flatMap(Apps.find)?.processIdentifier, in: hidden) ? .hold(.hiddenApp) : check(scope)
                 }
-                if let c, HiddenApps.uncovered(hidden, covered: c.covered) {
+                // One app shown alone (capture queue, like this check): no other app is in the picture.
+                if let c, c.shown == nil, HiddenApps.uncovered(hidden, covered: c.covered) {
                     DispatchQueue.main.async { NotificationCenter.default.post(name: DrawOverlayController.windowsChanged, object: nil) }
                     return .hold(.hiddenApp)  // until the filter leaves it out
                 }
@@ -1022,6 +1052,7 @@ public final class ClientSession {
         frames[f.seq] = f.mapping
         if frames.count > 64, let oldest = frames.keys.min() { frames[oldest] = nil }
         latest = f.mapping
+        executor.shownPID = f.appPID  // points of what the brain sees last mean that app (nil: the app under them)
         events.frame(f)
         refreshElements(seq: f.seq, mapping: f.mapping)
     }
@@ -1248,6 +1279,7 @@ public final class ClientSession {
                 // The first response can take seconds. A confirmation
                 // is waiting for the user to click or type.
                 planning = l.label == "Thinking" || l.label == "Working"
+                updateShownApp()
                 if l.label != "Paused" { userPaused = false }
                 if l.label == "Paused" || l.label == "Listening" {
                     takeoverPending = false
@@ -1731,6 +1763,7 @@ public final class ClientSession {
         if out.ok {  // see workingPID()
             lastActedAt = clock.now()
             if let front = Apps.frontmost?.processIdentifier, front != ProcessInfo.processInfo.processIdentifier { frontAtAction = front }
+            updateShownApp()  // an app just opened or acted in behind the user's windows: show it now
         }
         inFlight = nil
         busy = !queue.isEmpty

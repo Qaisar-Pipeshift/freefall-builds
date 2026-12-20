@@ -581,6 +581,9 @@ def test_a_pixel_click_is_not_judged_by_a_covered_app(front, judged):
             "elements": [{"n": 1, "role": "AXButton", "title": "Cancel", "x": 10, "y": 10, "w": 40, "h": 20}],
         }
     )
-    brain = SimpleNamespace(table=table, frontmost_app=lambda: front)
+    brain = SimpleNamespace(table=table, frontmost_app=lambda: front, table_shown_alone=False)
     brain._table_on_top = lambda t: Brain._table_on_top(brain, t)
     assert (Brain._hit(brain, 20, 20) is not None) is judged
+    # Background: the frame shows Slack alone (behind the user's windows), so a click there hits Slack.
+    brain.table_shown_alone = True
+    assert Brain._hit(brain, 20, 20) is not None

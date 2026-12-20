@@ -24,12 +24,15 @@ public struct CapturedFrame: Sendable {
     /// When ScreenCaptureKit captured the pixels (session clock, at most `ts`);
     /// nil when unknown, e.g. the gray placeholder frame.
     public var captured: Double?
+    /// Background mode: the one app this frame shows (ScreenCapturer.showOnly); nil: the whole display.
+    public var app: String?
+    public var appPID: pid_t?
 
     public var mapping: Mapping { Mapping(shotW: width, shotH: height, display: display) }
     public var meta: FrameMeta {
         FrameMeta(seq: seq, width: width, height: height, display: display.id, scale: display.scale, changedRect: changedRect,
                   region: cropped ? [display.x, display.y, display.widthPt, display.heightPt] : nil, windows: windows,
-                  captured: captured.map { min($0, ts) })
+                  captured: captured.map { min($0, ts) }, app: app)
     }
 }
 
@@ -85,6 +88,90 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     var display: DisplayGeometry
     public private(set) var framesSeen = 0
     public private(set) var framesSent = 0
+
+    /// Background mode: one app shown alone on the captured display, at its place there.
+    public struct ShownApp: Equatable, Sendable {
+        public var pid: pid_t
+        public var name: String
+        public init(pid: pid_t, name: String) { self.pid = pid; self.name = name }
+    }
+    /// Capture queue: what frames show now (nil: the whole display), what the session asked for, and the
+    /// switch in flight. Frames from before a switch is live are dropped (regionPending, regionSince).
+    var shown: ShownApp?
+    var wantShown: ShownApp?
+    var shownPending = false
+    var shownFailedAt = -Double.infinity
+    /// The whole-display capture's display (nil for a target-app capture, which never switches).
+    var screenDisplay: SCDisplay?
+    /// A whole-display capture: it may show one app alone (set at start; tests set it).
+    var canShowOne = false
+    /// Builds and applies a filter for `app` (nil: the whole display), then answers whether it is live (and
+    /// the filter, for quiet-stream snapshots). Replaceable in tests.
+    lazy var applyShown: (ShownApp?, @escaping (Bool, SCContentFilter?) -> Void) -> Void = { [weak self] app, done in
+        guard let self, let s = self.stream, let d = self.screenDisplay else { return done(false, nil) }
+        let includeOwn = self.options.includeOwnWindows, hidden = self.options.hiddenApps
+        Task {
+            guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+            else { return done(false, nil) }
+            let me = ProcessInfo.processInfo.processIdentifier
+            let filter: SCContentFilter
+            if let app {
+                guard let sc = content.applications.first(where: { $0.processID == app.pid }),
+                      !HiddenApp.hides(sc.bundleIdentifier, in: hidden) else { return done(false, nil) }
+                filter = Self.appFilter(d, app: sc)
+            } else {
+                filter = Self.displayFilter(d, content: content, includeOwn: includeOwn, me: me, hidden: hidden)
+                self.covered = Self.hiddenPIDs(content, hidden)
+            }
+            guard (try? await s.updateContentFilter(filter)) != nil else { return done(false, nil) }
+            done(true, filter)
+        }
+    }
+
+    /// Background mode: show only `app` (the app worked in while it is behind the user's windows), on the
+    /// same display at the same place, so every point means the same spot on screen; nil: the whole display
+    /// again. The planner saw the user's front window instead and minimised it to look behind (2026-12-20).
+    /// Whole-display capture only; a target-app capture never switches.
+    public func showOnly(_ app: ShownApp?) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.wantShown = app
+            self.switchShownIfDue()
+        }
+    }
+
+    /// Capture queue: start the switch the session asked for, unless one is in flight, the display is
+    /// switching, or the last attempt failed under 2 s ago.
+    func switchShownIfDue() {
+        guard canShowOne, bound == nil, !stopped, wantShown != shown, !shownPending, !regionPending, movingTo == nil,
+              clock.now() - shownFailedAt >= 2 else { return }
+        let want = wantShown
+        shownPending = true
+        regionPending = true
+        filterGeneration &+= 1
+        applyShown(want) { [weak self] ok, filter in
+            guard let self else { return }
+            let applied = mach_absolute_time()
+            self.queue.async {
+                self.shownPending = false
+                self.regionPending = false
+                if ok, !self.stopped {
+                    self.shown = want
+                    if let filter { self.snapshotFilter = filter }
+                    self.filterGeneration &+= 1
+                    self.regionSince = applied
+                    self.gate.reset()
+                    self.lastSent = -.infinity  // a picture of the new view at once
+                    self.onLog?(want.map { "capture shows only \($0.name) (the app worked in, behind other windows)" }
+                        ?? "capture shows the whole display")
+                } else if !self.stopped {
+                    self.shownFailedAt = self.clock.now()
+                    self.onLog?("capture could not switch to \(want?.name ?? "the whole display"); trying again")
+                }
+                self.switchShownIfDue()  // asked for something else meanwhile
+            }
+        }
+    }
 
     public init(options: CaptureOptions, clock: SessionClock, onFrame: @escaping (CapturedFrame) -> Void) {
         self.options = options
@@ -186,7 +273,12 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         queue.async { [self] in
             snapshotFilter = filter
             lastCallback = clock.now()
+            if plan == .display {  // capture queue, like every read of these
+                screenDisplay = scDisplay
+                canShowOne = true
+            }
             if !stopped { startWatchdog() }
+            switchShownIfDue()  // asked for before the stream ran
         }
         if stopped { stop() }  // stop() raced the asynchronous start
     }
@@ -462,6 +554,9 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
                                                               queue: .main) { [weak self] _ in
             guard let self, let s = self.stream else { return }
             Task {
+                // One app shown alone: no drawing or other window is in the picture; the whole-display filter
+                // is built afresh when the view goes back.
+                if self.queue.sync(execute: { self.shown != nil || self.shownPending }) { return }
                 guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
                 else { return }
                 let me = ProcessInfo.processInfo.processIdentifier
@@ -608,6 +703,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
 
     func quietTick() {
         applyRest()
+        switchShownIfDue()  // a view switch that failed is tried again
         guard !stopped, !snapshotPending, !regionPending else { return }
         let asked = clock.now()
         guard asked - lastCallback >= beat, asked - lastSent >= beat else { return }
@@ -684,7 +780,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             // The process may have exited while encoding: drop the frame.
             guard boundAlive(id) else { return }
         } else {
-            guard let fields = maskFields(.screen(front: Apps.frontmost?.processIdentifier)) else { return }
+            // The app the scan covers: the one shown alone, else the frontmost.
+            guard let fields = maskFields(.screen(front: shown?.pid ?? Apps.frontmost?.processIdentifier)) else { return }
             let image = Self.redacted(CIImage(cvPixelBuffer: pb), fields: fields, width: width, height: height, area: area)
             jpeg = Self.jpeg(image, quality: options.jpegQuality, context: ci)
         }
@@ -758,7 +855,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         lastSent = ts
         framesSent += 1
         onFrame(CapturedFrame(jpeg: jpeg, seq: seq, ts: ts, width: width, height: height, display: area, changedRect: changed,
-                              cropped: area != fullDisplay, windows: windows, captured: captured))
+                              cropped: area != fullDisplay, windows: windows, captured: captured, app: shown?.name,
+                              appPID: shown?.pid))
     }
 
     static func jpeg(_ pb: CVPixelBuffer, quality: Double, context: CIContext) -> Data? {

@@ -814,6 +814,10 @@ class Session:
                         f.meta.update(
                             {k: d[k] for k in ("display", "scale", "changed_rect", "region", "windows") if k in d}
                         )
+                        # Background: the one app the frame shows (the app worked in, behind the user's windows).
+                        app = d.get("app")
+                        if isinstance(app, str) and 0 < len(app) <= 200:
+                            f.meta["app"] = app
                         # When the pixels were captured (client clock). Only a
                         # real time at or before the frame's own `ts` counts:
                         # _settle trusts it to place the frame after an input.

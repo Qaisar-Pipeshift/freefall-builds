@@ -74,6 +74,13 @@ public final class Executor {
     }
     private var _lastPID: pid_t?
     private var _elementPID: pid_t?
+    private var _shownPID: pid_t?
+    /// Background mode: the app the brain's latest frame shows alone (the app worked in, behind the user's
+    /// windows); nil: the whole display. A point in one of its windows means that app, whatever covers it.
+    public var shownPID: pid_t? {
+        get { pidLock.withLock { _shownPID } }
+        set { pidLock.withLock { _shownPID = newValue } }
+    }
     private let pidLock = NSLock()
     /// Background mode tries AX before events. Off = always CGEventPostToPid.
     public var preferAX = true
@@ -151,11 +158,21 @@ public final class Executor {
     /// The process instance is still the one running under its pid.
     public var targetAlive: (ProcessIdentity) -> Bool = { ProcessIdentity.stillBound($0, current: ProcessIdentity.of($0.pid)) }
 
+    /// Background, the frame showing one app alone (shownPID): that app when one of its windows on screen
+    /// (any of its own layers: a menu or popup too) holds `p`, else nil.
+    func shownTarget(at p: CGPoint?) -> pid_t? {
+        guard mode == .background, targetApp == nil, elementPID == nil, let pid = shownPID, let p,
+              Self.window(of: pid, contains: p, maxLayer: 200) else { return nil }
+        return pid
+    }
+
     /// One of `pid`'s normal windows on screen contains `p` (whatever covers it).
-    static func window(of pid: pid_t, contains p: CGPoint) -> Bool {
+    /// `maxLayer`: also its windows up to that layer (menus 24, popups 101, help 200).
+    static func window(of pid: pid_t, contains p: CGPoint, maxLayer: Int = 0) -> Bool {
         guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return false }
         return info.contains { w in
-            guard (w[kCGWindowOwnerPID as String] as? pid_t) == pid, (w[kCGWindowLayer as String] as? Int) == 0,
+            guard (w[kCGWindowOwnerPID as String] as? pid_t) == pid, let layer = w[kCGWindowLayer as String] as? Int,
+                  (0...maxLayer).contains(layer),
                   let b = w[kCGWindowBounds as String] as? [String: CGFloat] else { return false }
             return CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0).contains(p)
         }
@@ -455,7 +472,7 @@ public final class Executor {
             usleep(useconds_t(max(0, ms)) * 1000)
             return ExecOutcome(ok: true, via: "noop", postedAt: clock.now(), planned: planned)
         case .inspect:
-            guard let p = cursor, let pid = targetPID(at: p) else { return fail("no_target_app") }
+            guard let p = cursor, let pid = shownTarget(at: p) ?? targetPID(at: p) else { return fail("no_target_app") }
             let node = AXNode.application(pid: pid).element(at: p)
             return ExecOutcome(ok: true, via: "ax-read", postedAt: clock.now(), observed: node?.summary ?? [:], planned: planned, cursor: cursor)
         default:
@@ -463,7 +480,10 @@ public final class Executor {
         }
 
         let pid: pid_t
-        if case .scroll = cmd, mode == .background, targetApp == nil, elementPID == nil, let last = lastPID, let p = cursor,
+        if let shown = shownTarget(at: cursor) {
+            // The brain sees this app alone: its point is in this app, not in a window that covers it.
+            pid = shown
+        } else if case .scroll = cmd, mode == .background, targetApp == nil, elementPID == nil, let last = lastPID, let p = cursor,
            Self.window(of: last, contains: p) {
             // Background: a scroll goes where the keys go (the app last opened or clicked), aimed at its own
             // window, even where another window covers that spot. By the app under the point, it scrolled the
