@@ -228,6 +228,13 @@ public final class MicStreamer: MicrophoneStreaming {
     /// Live talk: the server's voice plays through this engine, where echo cancelling hears it.
     public private(set) var echoCancelsVoice = false
     public private(set) var voiceProblem: String?
+    // Voice jitter buffer (see playVoice): pending under voiceLock, queued time under countLock.
+    private var pendingVoice = Data()
+    private var pendingRate = voiceRateDefault
+    private var startedReply = false
+    private var voiceGeneration = 0
+    private let countLock = NSLock()
+    private var queuedSeconds = 0.0
     private let voicePlayer = AVAudioPlayerNode()
     private var voiceFormat: AVAudioFormat?
     private let voiceLock = NSLock()
@@ -302,30 +309,70 @@ public final class MicStreamer: MicrophoneStreaming {
 }
 
 extension MicStreamer: LiveVoicePlaying {
+    /// The voice arrives in pieces as the model makes it; playing each piece the moment it lands turned every
+    /// network or generation hiccup into a gap (user, 2026-12-21: "lags and breaks in middle"). A reply starts
+    /// once `startBuffer` is queued, and after running dry it waits for `refillBuffer` again; a short last piece
+    /// plays after `tailWait` even when nothing follows.
+    static let startBuffer = 0.25
+    static let refillBuffer = 0.15
+    static let tailWait = 0.3
+
     public func playVoice(_ pcm: Data, rate: Int) {
         voiceLock.withLock {
             guard running, voiceProcessing else { return }  // push to talk, or stopped
-            let player: AVAudioPlayerNode
-            let format: AVAudioFormat
-            if let current = voiceFormat {
-                if Int(current.sampleRate) != rate { attachVoice(rate: rate) }
-                guard let f = voiceFormat else { return }
-                (player, format) = (voicePlayer, f)
+            pendingVoice.append(pcm)
+            pendingRate = rate
+            let queued = countLock.withLock { queuedSeconds }
+            let need = queued > 0.02 ? 0 : (startedReply ? Self.refillBuffer : Self.startBuffer)
+            if Double(pendingVoice.count / 2) / Double(rate) >= need {
+                scheduleVoice()
             } else {
-                guard let f = separatePlayer(rate: rate) else { return }
-                (player, format) = (outPlayer, f)
+                let generation = voiceGeneration
+                DispatchQueue.global().asyncAfter(deadline: .now() + Self.tailWait) { [weak self] in
+                    guard let self else { return }
+                    self.voiceLock.withLock {
+                        if self.running, self.voiceGeneration == generation, !self.pendingVoice.isEmpty { self.scheduleVoice() }
+                    }
+                }
             }
-            guard let buf = Self.floatBuffer(pcm, format: format) else { return }
-            player.scheduleBuffer(buf, completionHandler: nil)
-            if !player.isPlaying { player.play() }
         }
+    }
+
+    /// Under voiceLock: queue everything pending on the voice's player.
+    private func scheduleVoice() {
+        let rate = pendingRate
+        let player: AVAudioPlayerNode
+        let format: AVAudioFormat
+        if let current = voiceFormat {
+            if Int(current.sampleRate) != rate { attachVoice(rate: rate) }
+            guard let f = voiceFormat else { return }
+            (player, format) = (voicePlayer, f)
+        } else {
+            guard let f = separatePlayer(rate: rate) else { return }
+            (player, format) = (outPlayer, f)
+        }
+        guard let buf = Self.floatBuffer(pendingVoice, format: format) else { return }
+        pendingVoice = Data()
+        startedReply = true
+        let seconds = Double(buf.frameLength) / format.sampleRate
+        countLock.withLock { queuedSeconds += seconds }
+        // The completion runs on an audio thread, maybe inside stop(): it takes only countLock, never voiceLock.
+        player.scheduleBuffer(buf) { [weak self] in
+            guard let self else { return }
+            self.countLock.withLock { self.queuedSeconds = max(0, self.queuedSeconds - seconds) }
+        }
+        if !player.isPlaying { player.play() }
     }
 
     public func flushVoice() {
         voiceLock.withLock {
+            pendingVoice = Data()
+            startedReply = false
+            voiceGeneration &+= 1
             // stop() drops every scheduled buffer
             if voiceFormat != nil { voicePlayer.stop() }
             if outEngine != nil { outPlayer.stop() }
+            countLock.withLock { queuedSeconds = 0 }
         }
     }
 

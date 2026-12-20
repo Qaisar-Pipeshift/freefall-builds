@@ -52,6 +52,7 @@ enum LiveCheck {
         print("ready: \(ready)  stopped: \(stoppedWhy.map { "\($0)" } ?? "no")")
         print(String(format: "voice: %.2f s, first voice %@ after the question ended", voice,
                      first.map { String(format: "%.2f s", $0) } ?? "never"))
+        print(String(format: "largest gap between voice pieces: %.2f s", player.maxGap))
         print("said: \(transcript.trimmingCharacters(in: .whitespaces).prefix(300))")
         let saw = transcript.lowercased().contains(expect)
         let ok = ready && voice >= 0.5 && saw
@@ -159,12 +160,18 @@ final class RecordingPlayer: LiveVoicePlaying, @unchecked Sendable {
     private var bytes = 0
     private var rate = 24_000
     private var _first: Double?
+    private var last: Double?
+    private var _maxGap = 0.0
+    var maxGap: Double { lock.withLock { _maxGap } }
     var seconds: Double { lock.withLock { Double(bytes / 2) / Double(rate) } }
     var firstAt: Double? { lock.withLock { _first } }
     var echoCancelsVoice: Bool { true }
     func playVoice(_ pcm: Data, rate: Int) {
         lock.withLock {
-            if _first == nil { _first = ProcessInfo.processInfo.systemUptime }
+            let now = ProcessInfo.processInfo.systemUptime
+            if _first == nil { _first = now }
+            if let last { _maxGap = max(_maxGap, now - last) }
+            last = now
             bytes += pcm.count
             self.rate = rate
         }
