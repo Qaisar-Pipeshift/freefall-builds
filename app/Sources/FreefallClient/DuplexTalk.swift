@@ -247,9 +247,11 @@ public final class DuplexTalk: LiveTalkSession, @unchecked Sendable {
     public static let callTimeout: TimeInterval = 30
     /// A frame older than this is not sent again: the capture stopped (Private mode, hidden app, a quiet session).
     public static let frameMaxAge: TimeInterval = 3
-    /// Messages handed to the socket and not yet sent: past these, frames and then audio are dropped (a stalled link).
-    static let maxSendsForFrames = 10
-    static let maxSends = 125  // 5 s of 40 ms audio
+    /// Messages handed to the socket and not yet sent. Past `maxSendsForFrames` the screen waits (it is the bulk of
+    /// the upload); the voice never does, until `maxSends` (a dead link: 60 s of audio) so memory stays bounded.
+    /// Dropping audio at 5 s left the model hearing fragments of the user on a slow uplink (2026-12-21).
+    static let maxSendsForFrames = 6
+    static let maxSends = 1500
 
     public var onReady: (() -> Void)?
     public var onVoice: (() -> Void)?
@@ -296,6 +298,7 @@ public final class DuplexTalk: LiveTalkSession, @unchecked Sendable {
     private var unitFrames: [CGImage] = []
     private var decoding = false
     private var inFlight = 0
+    private var stats = (audio: 0, dropped: 0, frames: 0, frameBytes: 0, maxInFlight: 0, since: 0.0)
     private var said: [(id: String, text: String)] = []  // transcripts of answers in progress (newest last, bounded)
     private var lastStatus = ""
     private var statusAt: TimeInterval = -1000
@@ -402,7 +405,7 @@ public final class DuplexTalk: LiveTalkSession, @unchecked Sendable {
         work.async { [weak self] in
             guard let self else { return }
             let img = FrameStack.decode(jpeg, maxEdge: Self.frameEdge)
-            let small = img.flatMap { FrameStack.jpeg($0, quality: 0.7) }
+            let small = img.flatMap { FrameStack.jpeg($0, quality: 0.6) }
             self.lock.withLock {
                 self.decoding = false
                 guard let img, let small else { return }
@@ -476,6 +479,8 @@ public final class DuplexTalk: LiveTalkSession, @unchecked Sendable {
             // of the echo (or all of it, where the voice plays outside echo cancelling) must never reach it.
             let up = voice && !gate.speaking ? Data(count: chunk.count) : chunk
             let audio: String? = inFlight < Self.maxSends ? up.base64EncodedString() : nil
+            if audio == nil { stats.dropped += 1 } else { stats.audio += 1 }
+            stats.maxInFlight = max(stats.maxInFlight, inFlight)
             return Step(audio: audio, base: base, subs: subs, event: event, voice: voice, handoff: handoff)
         }
         guard let step else { return }
@@ -483,10 +488,12 @@ public final class DuplexTalk: LiveTalkSession, @unchecked Sendable {
             var append: [String: Any] = ["type": "input_audio_buffer.append", "audio": audio]
             if let base = step.base {
                 var frames = [base]
-                if !step.subs.isEmpty, let comp = FrameStack.composite(step.subs), let data = FrameStack.jpeg(comp, quality: 0.7) {
+                if !step.subs.isEmpty, let comp = FrameStack.composite(step.subs), let data = FrameStack.jpeg(comp, quality: 0.6) {
                     frames.append(data.base64EncodedString())
                 }
                 append["video_frames"] = frames
+                let bytes = frames.reduce(0) { $0 + $1.utf8.count }
+                lock.withLock { stats.frames += 1; stats.frameBytes += bytes }
             }
             send(append)
         }
@@ -509,6 +516,14 @@ public final class DuplexTalk: LiveTalkSession, @unchecked Sendable {
     /// the popover's status line is refreshed, and a long silence ends the session.
     func tick() {
         let t = now()
+        let report = lock.withLock { () -> String? in
+            guard ready, t - stats.since >= 10 else { return nil }
+            defer { stats = (0, 0, 0, 0, inFlight, t) }
+            guard stats.since > 0 else { return nil }
+            let kb = stats.frames > 0 ? stats.frameBytes / stats.frames / 1024 : 0
+            return "live talk: 10 s: audio sent \(stats.audio), dropped \(stats.dropped); frames \(stats.frames) (~\(kb) KB); most waiting to send \(stats.maxInFlight)"
+        }
+        if let report { onLog?(report) }
         let (quiet, expired, idle, status) = lock.withLock { () -> (Bool, [String], Bool, String?) in
             let q = turnOpen && !gate.speaking && !answeredAfterSpeech
                 && (speechEndedAt.map { t - $0 >= Self.quietHandoff } ?? false)
@@ -520,7 +535,8 @@ public final class DuplexTalk: LiveTalkSession, @unchecked Sendable {
                 let doing = t < voiceUntil ? "speaking" : gate.speaking ? "hearing you" : "listening"
                 let screen = t - lastFrameAt < Self.frameMaxAge ? "screen ✓" : "no screen"
                 let echoNote = (player?.echoCancelsVoice ?? true) ? "" : " · headphones advised"
-                let s = "\(doing) · \(screen)\(echoNote)"
+                let slow = inFlight >= Self.maxSendsForFrames ? " · slow link" : ""
+                let s = "\(doing) · \(screen)\(slow)\(echoNote)"
                 if s != lastStatus { lastStatus = s; line = s }
             }
             return (q, old, t - lastActivity >= idleTimeout, line)
