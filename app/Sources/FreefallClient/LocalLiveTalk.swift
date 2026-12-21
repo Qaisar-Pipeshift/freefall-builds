@@ -185,7 +185,9 @@ public struct TurnDetector: Sendable {
     public enum Event: Equatable, Sendable { case started, ended(sendable: Bool) }
 
     public var marginDB = 12.0
-    public var minDB = -45.0
+    /// Lower than the brain's -45: a Bluetooth earphone microphone can be that quiet. A noise this loud still needs
+    /// `minVoiced` of sound to be sent, and the brain drops turns that were only a sound ("嗯。").
+    public var minDB = -50.0
     public var startSeconds = 0.15
     public var hangover = 0.6
     public var maxUtterance = 20.0

@@ -156,9 +156,9 @@ LIVE_CONVERSE_HINT = (
     "Live talk: this request is a sentence the user just said aloud in a live voice conversation with you, and you "
     'are the voice they hear. Start with one short say "..." line: a few words that answer a question, reply to small '
     "talk, or say what you are about to do. If they asked for something to be done on this computer, then do it, and "
-    'finish with done "..." in one short spoken sentence saying what is now done. Never use an answer card, and never '
-    'type a reply into any app. If the words were not meant for you (said to someone else, thinking aloud), write only '
-    'done "nothing to do".'
+    'when it is done end with say "..." (one short sentence: what is now done) and then done "...". Only say lines are '
+    "heard. Never use an answer card, and never type a reply into any app. If the words were not meant for you (said "
+    'to someone else, thinking aloud, a noise), write only done "nothing to do".'
 )
 # The user spoke (push to talk or live talk) while a planned task runs: the running plan gets it, not "busy".
 STEER_NOTE = (
