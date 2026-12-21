@@ -34,8 +34,13 @@ public final class LocalLiveTalk: LiveTalkSession, @unchecked Sendable {
     private var stopped = false
     private var ring = PCMRing(capacity: LiveTalkURL.sampleRate * LiveTalk.windowSeconds)
     private var mark = 0
-    private var gate = SpeechGate()
+    private var turns = TurnDetector()
+    /// Freefall's voice was heard until then (its echo lingers a moment after the audio ends).
+    private var voiceUntil = -Double.infinity
     private var lastStatus = ""
+    /// Diagnostics for the log every `diagEvery` s: the room and the loudest sound heard, turns detected and sent.
+    private var diag = (quietest: 0.0, loudest: -120.0, turns: 0, sent: 0, since: 0.0)
+    static let diagEvery = 10.0
     private var lastActivity: TimeInterval
     private var watcher: Task<Void, Never>?
 
@@ -100,32 +105,54 @@ public final class LocalLiveTalk: LiveTalkSession, @unchecked Sendable {
     /// Tests: wait until queued microphone work is done.
     func drain() { work.sync {} }
 
+    /// Freefall's voice reaches the microphone through the speakers (no echo cancelling covers it), so while it
+    /// talks, and `voiceTail` after, nothing heard is the user's turn: it heard itself, cut its own reply off and
+    /// sent the echo as "嗯。" (2026-12-21). Esc or the talk shortcut stops the voice.
+    static let voiceTail: TimeInterval = 0.5
+
     func process(_ chunk: Data) {
         let speaking = voiceSpeaking()
-        let (event, clip) = lock.withLock { () -> (SpeechGate.Event?, Data?) in
-            guard !stopped else { return (nil, nil) }
+        let t = now()
+        let level = SpeechGate.level(chunk), seconds = Double(chunk.count / 2) / Double(LiveTalkURL.sampleRate)
+        let (_, clip, log) = lock.withLock { () -> (TurnDetector.Event?, Data?, String?) in
+            guard !stopped else { return (nil, nil, nil) }
             ring.append(pcm: chunk)
-            let event = gate.feed(level: SpeechGate.level(chunk), seconds: Double(chunk.count / 2) / Double(LiveTalkURL.sampleRate),
-                                  voicePlaying: speaking)
+            if diag.since == 0 { diag.since = t; diag.quietest = level }
+            diag.quietest = min(diag.quietest, level)
+            diag.loudest = max(diag.loudest, level)
+            var log: String?
+            if t - diag.since >= Self.diagEvery {
+                log = String(format: "live talk: %.0f s: room %.0f dB, loudest %.0f dB, speech level %.0f dB, turns %d, sent %d",
+                             t - diag.since, turns.noiseDB, diag.loudest, turns.speechLevel, diag.turns, diag.sent)
+                diag = (level, level, 0, 0, t)
+            }
+            if speaking { voiceUntil = t + Self.voiceTail }
+            if speaking || t < voiceUntil {
+                turns.reset()  // its own voice: heard, never taken for the user
+                mark = ring.total
+                return (nil, nil, log)
+            }
+            let event = turns.feed(db: level, seconds: seconds)
             switch event {
             case .started:
-                mark = max(0, ring.total - Int(Self.preroll * Double(LiveTalkURL.sampleRate)))
-                lastActivity = now()
-                return (event, nil)
-            case .stopped:
-                // The sentence ended: hand it over now (one brain decides what it was).
+                // The clip starts a little before the first sound the detector was sure of.
+                mark = max(0, ring.total - Int((turns.startSeconds + Self.preroll) * Double(LiveTalkURL.sampleRate)))
+                lastActivity = t
+                diag.turns += 1
+                return (event, nil, log)
+            case .ended(let sendable):
+                // The sentence ended: hand it over now (one brain decides what it was). A click or a breath is not.
                 let s = ring.samples(since: mark, maxCount: LiveTalkURL.sampleRate * LiveTalk.windowSeconds)
                 mark = ring.total
-                return (event, PCMChunker.littleEndian(s))
+                if sendable { diag.sent += 1 }
+                return (event, sendable ? PCMChunker.littleEndian(s) : nil, log)
             case nil:
-                return (nil, nil)
+                return (nil, nil, log)
             }
         }
-        if event == .started && speaking {
-            stopVoice()  // the user talks over Freefall's voice: it stops at once
-            onLog?("live talk: cut in")
-        }
+        if let log { onLog?(log) }
         if let clip, !clip.isEmpty {
+            onLog?(String(format: "live talk: heard you (%.1f s), sent", Double(clip.count / 2) / Double(LiveTalkURL.sampleRate)))
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.isRunning else { return }
                 self.onClip?(clip, "")
@@ -137,7 +164,7 @@ public final class LocalLiveTalk: LiveTalkSession, @unchecked Sendable {
         let t = now()
         let speaking = voiceSpeaking()
         let (status, idle) = lock.withLock { () -> (String?, Bool) in
-            let doing = gate.speaking ? "hearing you" : speaking ? "speaking" : "listening"
+            let doing = speaking ? "speaking (Esc stops it)" : turns.active ? "hearing you" : "listening"
             var line: String?
             if doing != lastStatus { lastStatus = doing; line = doing }
             if speaking || busy { lastActivity = t }
@@ -145,5 +172,98 @@ public final class LocalLiveTalk: LiveTalkSession, @unchecked Sendable {
         }
         if let status { DispatchQueue.main.async { [weak self] in self?.onStatus?(status) } }
         if idle { stop(.idle) }
+    }
+}
+
+/// Turn taking for live talk with Freefall's own brain: the brain's own energy detector (src/freefall/audio/vad.py,
+/// its end of speech measured in docs/benchmarks.md), so the app and the brain agree on what speech is. Speech must
+/// be loud enough on its own (`minDB`) and above the room (`marginDB`); the room is learned only from what is not
+/// speech. A turn ends after `hangover` of quiet, on steady noise after speech, or at `maxUtterance`. A turn with
+/// less than `minVoiced` of sound in it (a click, a cough, a breath) is not sent: those came back from
+/// speech-to-text as "嗯。", one task every two seconds (2026-12-21).
+public struct TurnDetector: Sendable {
+    public enum Event: Equatable, Sendable { case started, ended(sendable: Bool) }
+
+    public var marginDB = 12.0
+    public var minDB = -45.0
+    public var startSeconds = 0.15
+    public var hangover = 0.6
+    public var maxUtterance = 20.0
+    public var minVoiced = 0.35
+    public var noiseEscape = 0.75
+    public var noiseEscapeDB = 10.0
+    public var noiseSteadyDB = 6.0
+    public private(set) var noiseDB = -60.0
+    public private(set) var active = false
+    /// The loudest sound of the last turn (dB), for the log.
+    public private(set) var speechLevel = -120.0
+    private var voicedRun = 0.0
+    private var silent = 0.0
+    private var voiced = 0.0
+    private var length = 0.0
+    private var peak = -120.0
+    private var steady = 0.0
+    private var steadyLo = 0.0
+    private var steadyHi = 0.0
+
+    public init() {}
+
+    public mutating func feed(db: Double, seconds: Double) -> Event? {
+        let isVoiced = db > max(minDB, noiseDB + marginDB)
+        if !isVoiced && !active { noiseDB = 0.95 * noiseDB + 0.05 * db }
+        if !active {
+            voicedRun = isVoiced ? voicedRun + seconds : 0
+            peak = isVoiced ? max(peak, db) : -120
+            guard voicedRun + 1e-9 >= startSeconds else { return nil }
+            active = true
+            silent = 0
+            steady = 0
+            voiced = voicedRun
+            length = voicedRun
+            return .started
+        }
+        length += seconds
+        if isVoiced {
+            peak = max(peak, db)
+            voiced += seconds
+        }
+        silent = isVoiced ? 0 : silent + seconds
+        trackSteady(db, isVoiced, seconds)
+        let escaped = noiseEscape > 0 && steady + 1e-9 >= noiseEscape
+        if escaped { noiseDB = max(noiseDB, steadyHi) }  // that steady sound is the room now
+        guard silent + 1e-9 >= hangover || escaped || length + 1e-9 >= maxUtterance else { return nil }
+        let sendable = voiced + 1e-9 >= minVoiced
+        speechLevel = peak
+        reset()
+        return .ended(sendable: sendable)
+    }
+
+    /// Drop the turn in progress (Freefall's own voice is playing); the room's level is kept.
+    public mutating func reset() {
+        active = false
+        voicedRun = 0
+        silent = 0
+        voiced = 0
+        length = 0
+        peak = -120
+        steady = 0
+    }
+
+    private mutating func trackSteady(_ db: Double, _ isVoiced: Bool, _ seconds: Double) {
+        guard isVoiced else { return }
+        if db > peak - noiseEscapeDB {
+            steady = 0  // speech-loud: not noise
+            return
+        }
+        let lo = min(steadyLo, db), hi = max(steadyHi, db)
+        if steady > 0 && hi - lo <= noiseSteadyDB {
+            steadyLo = lo
+            steadyHi = hi
+            steady += seconds
+        } else {
+            steadyLo = db
+            steadyHi = db
+            steady = seconds
+        }
     }
 }

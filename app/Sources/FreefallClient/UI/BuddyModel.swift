@@ -130,6 +130,9 @@ public final class BuddyModel: ObservableObject {
     var lastStateChange: Double = 0
     var errorStart: Double?
     var stateReset: Double?
+    /// What the badge returns to after a task's done or error: Listening while live talk runs (it kept
+    /// listening, but the badge went blank after the first answer, 2026-12-21), else idle.
+    public var restingState: BuddyState = .idle
     var rawLevel: Double = 0
 
     public init() {
@@ -398,7 +401,7 @@ public final class BuddyModel: ObservableObject {
         } else {
             p.shake = 0
         }
-        if let r = stateReset, t > r { stateReset = nil; set(state: .idle, text: "") }
+        if let r = stateReset, t > r { stateReset = nil; set(state: restingState, text: restingState == .idle ? "" : nil) }
         if let b = bubble, b.expired(at: t) { bubble = nil }
         if let c = confirm, c.remaining(at: t) <= 0 { answerConfirm(false) }  // time-out means no
         if ink.contains(where: { $0.until < t }) { ink.removeAll { $0.until < t } }

@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import FreefallClient
 
-/// Live talk with Freefall's own brain: turns from the app's speech detector, cut-in over Freefall's voice.
+/// Live talk with Freefall's own brain: turns from the app's speech detector; its own voice is never a turn.
 @Suite struct LocalLiveTalkTests {
     final class Voice: @unchecked Sendable {
         private let lock = NSLock()
@@ -28,20 +28,57 @@ import Testing
         live.stop()
     }
 
-    @Test func speakingOverTheVoiceStopsItAtOnce() throws {
-        let mic = FakeLiveMic(), voice = Voice()
-        let live = LocalLiveTalk(mic: mic, voiceSpeaking: { voice.speaking }, stopVoice: { voice.stop() })
+    final class Clock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _t = 0.0
+        var t: Double { get { lock.withLock { _t } } set { lock.withLock { _t = newValue } } }
+    }
+
+    /// Feeds `n` chunks of 40 ms at `level`, the clock moving with them.
+    func feed(_ live: LocalLiveTalk, _ mic: FakeLiveMic, _ clock: Clock, _ n: Int, _ level: Double) {
+        for _ in 0..<n {
+            clock.t += 0.04
+            mic.onChunk?(DuplexTalkTests.pcm(level: level))
+            live.drain()
+        }
+    }
+
+    @Test func itsOwnVoiceIsNeverTakenForTheUser() async throws {
+        // Through the speakers the mic hears Freefall's reply as loud as the user: it cut itself off and sent its
+        // echo as "嗯。" (2026-12-21). While it talks, and a moment after, nothing heard is a turn.
+        let mic = FakeLiveMic(), voice = Voice(), clock = Clock()
+        final class Clips: @unchecked Sendable { var n = 0 }
+        let clips = Clips()
+        let live = LocalLiveTalk(mic: mic, voiceSpeaking: { voice.speaking }, stopVoice: { voice.stop() }, now: { clock.t })
+        live.onClip = { _, _ in clips.n += 1 }
         try live.start()
-        for _ in 0..<25 { mic.onChunk?(DuplexTalkTests.pcm(level: -60)) }
-        live.drain()
+        feed(live, mic, clock, 25, -60)
         voice.speaking = true
-        for _ in 0..<12 { mic.onChunk?(DuplexTalkTests.pcm(level: -45)) }  // its echo: not the user
-        live.drain()
-        #expect(voice.stops == 0)
-        for _ in 0..<5 { mic.onChunk?(DuplexTalkTests.pcm(level: -15)) }  // the user cuts in
-        live.drain()
-        #expect(voice.stops == 1)
+        feed(live, mic, clock, 50, -20)  // two seconds of its own voice
+        voice.speaking = false
+        feed(live, mic, clock, 5, -25)  // its echo dies away
+        feed(live, mic, clock, 20, -60)
+        await MainActor.run {}  // the clips handed to the main queue have arrived
+        #expect(clips.n == 0 && voice.stops == 0)
+        feed(live, mic, clock, 25, -20)  // now the user speaks
+        feed(live, mic, clock, 20, -60)
+        await MainActor.run {}  // the clips handed to the main queue have arrived
+        #expect(clips.n == 1)
         live.stop()
+    }
+
+    @Test func clicksBreathsAndQuietSoundsAreNotTurns() {
+        var d = TurnDetector()
+        func run(_ n: Int, _ db: Double) -> [TurnDetector.Event] { (0..<n).compactMap { _ in d.feed(db: db, seconds: 0.04) } }
+        #expect(run(50, -70).isEmpty)  // a quiet room
+        #expect(run(3, -20).isEmpty && run(20, -70).isEmpty)  // a click: too short to start
+        #expect(run(50, -52).isEmpty)  // 18 dB over the room but too quiet for speech (a fan, a rustle)
+        let breath = run(6, -30) + run(20, -70)  // a short sound: starts, but too little to send
+        #expect(breath == [.started, .ended(sendable: false)])
+        let words = run(25, -28) + run(20, -70)
+        #expect(words == [.started, .ended(sendable: true)])
+        let rambling = run(600, -28)  // never stops: ended at 20 s anyway
+        #expect(rambling.contains(.ended(sendable: true)))
     }
 
     final class PlayingSink: PCMSink, @unchecked Sendable {

@@ -129,3 +129,31 @@ def test_one_brain_live_talk_gets_the_conversation_hint_and_no_instant_command()
     assert instant == [] and LIVE_CONVERSE_HINT in hints and LIVE_TALK_HINT not in hints
     hints, instant = asyncio.run(run(True, "scroll down"))
     assert instant and hints is None  # the voice-model path keeps instant commands
+
+
+def test_live_talk_ignores_a_turn_that_was_only_a_sound():
+    """Speech-to-text writes "嗯。" or "Hmm." for a breath or a click: in live talk that starts nothing (2026-12-21:
+    a task every two seconds kept the brain busy and the user's real words waited)."""
+    from freefall.audio.utterance import is_filler
+
+    for sound in ("嗯。", "嗯嗯", "Hmm.", "um", "Uh, um.", "[BLANK_AUDIO]", ""):
+        assert is_filler(sound), sound
+    for words in ("open Slack", "嗯，打开 Slack", "hmm, what time is it", "oh no"):
+        assert not is_filler(words), words
+
+    async def run():
+        s, events = _session()
+        started = []
+
+        async def start(*a, **k):
+            started.append(a)
+
+        s.start = start
+        await s.listen(VOICED, transcript="嗯。", live_talk=True)
+        await s.listen(VOICED, transcript="hmm", live_talk=True)
+        await s.listen(VOICED, transcript="open notes", live_talk=True)
+        await s.close()
+        return started, events
+
+    started, events = asyncio.run(run())
+    assert started == [("open notes",)] and events == []

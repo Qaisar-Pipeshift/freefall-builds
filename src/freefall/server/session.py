@@ -21,7 +21,7 @@ from ..audio import local_speech
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
-from ..audio.utterance import clean_transcript, heard_speech, is_stop
+from ..audio.utterance import clean_transcript, heard_speech, is_filler, is_stop
 from ..brain import BrainConfig
 from ..brain.loop import REFUSED_STUCK
 from ..brain.prompt import BACKGROUND_HINT, LIVE_CONVERSE_HINT, LIVE_TALK_HINT
@@ -716,6 +716,11 @@ class Session:
             # Speech-to-text writes noise as tags ("[BLANK_AUDIO]", "(coughing)"):
             # those are not a request, so nothing is planned for them.
             text = clean_transcript(text)
+            if live_talk and is_filler(text):
+                # Live talk hears the room too: a turn that was only a breath or a hum ("嗯。", 2026-12-21) asks for
+                # nothing, so no task starts and nothing is said.
+                log(f"live talk: only a sound ({text!r}); nothing started")
+                return
             if not text:
                 if not live_talk:  # a live talk turn that was only noise: nothing to say
                     await self.emit("error", code="audio", message="No speech heard")

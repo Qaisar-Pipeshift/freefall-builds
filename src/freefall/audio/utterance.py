@@ -43,6 +43,20 @@ def clean_transcript(text: str) -> str:
     return " ".join(words.split())
 
 
+# Sounds, not words: what speech-to-text writes for a breath, a hum or room noise ("嗯。" for a click,
+# 2026-12-21 live talk). A whole utterance of only these asks for nothing.
+_FILLERS = {
+    "um", "umm", "uh", "uhh", "uhm", "hm", "hmm", "hmmm", "mm", "mmm", "mhm", "ah", "ahh", "er", "erm", "eh", "oh",
+    "嗯", "嗯嗯", "啊", "呃", "哦", "唔", "额", "哼", "嗯哼",
+}
+
+
+def is_filler(text: str) -> bool:
+    """True when the transcript holds only filler sounds (or nothing)."""
+    words = _norm(clean_transcript(text)).split()
+    return all(w in _FILLERS for w in words)
+
+
 def _norm(text: str) -> str:
     """Lower case, no punctuation except ' and -, no combining marks (Arabic
     short vowels, decomposed accents), single spaces."""

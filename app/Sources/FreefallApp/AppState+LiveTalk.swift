@@ -119,6 +119,7 @@ extension AppState {
                                    full: "Live talk could not start the microphone: \(error.localizedDescription)"), state: .error)
             return
         }
+        overlay.model.restingState = .listening  // back to Listening after each answer
         overlay.model.set(state: .listening)
     }
 
@@ -164,6 +165,7 @@ extension AppState {
         liveTalkActive = false
         liveTalkDetail = nil
         liveTalkAwaiting = false
+        overlay.model.restingState = .idle
         liveTalkVoice?.stop()
         liveTalkVoice = nil
         if liveTalkServerVoice || liveTalkLocal {
