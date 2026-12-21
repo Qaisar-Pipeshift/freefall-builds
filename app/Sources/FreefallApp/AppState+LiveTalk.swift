@@ -11,6 +11,10 @@ extension AppState {
     /// The typed address when it is a valid ws:// or wss:// one.
     var liveTalkAddress: URL? { LiveTalkURL.validate(liveTalkURL) }
 
+    /// No address: live talk with Freefall's own brain. An address must be a valid ws:// or wss:// one.
+    var liveTalkUsesOwnBrain: Bool { liveTalkURL.trimmingCharacters(in: .whitespaces).isEmpty }
+    var canStartLiveTalk: Bool { liveTalkUsesOwnBrain || liveTalkAddress != nil }
+
     /// The popover's Start / Stop.
     func toggleLiveTalk() {
         if liveTalk != nil { stopLiveTalk(.user) } else { startLiveTalk() }
@@ -22,8 +26,8 @@ extension AppState {
         // directly; any other address is a Live talk relay (…/live).
         // No address: live talk with Freefall's own brain (it listens, talks and acts). An address is a voice
         // model server: vLLM-Omni realtime (…/v1/realtime) or a Live talk relay (…/live).
-        let local = liveTalkURL.trimmingCharacters(in: .whitespaces).isEmpty
-        guard local || liveTalkAddress != nil else {
+        let local = liveTalkUsesOwnBrain
+        guard canStartLiveTalk else {
             notify(CompanionNotice(short: "Live talk: set a ws:// address",
                                    full: "Live talk needs a ws:// or wss:// address (Settings > Voice)."), state: .error)
             return

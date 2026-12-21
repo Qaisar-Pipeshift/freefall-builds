@@ -18,8 +18,14 @@ import Testing
     state.startLiveTalk()  // setting off: nothing starts
     #expect(state.liveTalk == nil && !state.liveTalkActive)
 
+    // No address is Freefall's own brain: it can start (2026-12-21: the button stayed gray without one).
+    #expect(state.canStartLiveTalk && state.liveTalkUsesOwnBrain)
+    state.liveTalkURL = "not an address"
+    #expect(!state.canStartLiveTalk)  // a typed address must be a valid one
+
     state.liveTalkOn = true
     state.liveTalkURL = "wss://gander.example.com/"
+    #expect(state.canStartLiveTalk && !state.liveTalkUsesOwnBrain)
     #expect(store.bool(forKey: "liveTalkOn"))
     let again = AppState(store: store)
     #expect(again.liveTalkOn && again.liveTalkURL == "wss://gander.example.com/")

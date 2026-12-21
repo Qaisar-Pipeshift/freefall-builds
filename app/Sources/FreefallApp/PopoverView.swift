@@ -260,7 +260,7 @@ struct PopoverView: View {
             Spacer()
             Button(state.liveTalkActive ? "Stop live talk" : "Start live talk") { state.toggleLiveTalk() }
                 .controlSize(.small)
-                .disabled(!state.liveTalkActive && state.liveTalkAddress == nil)
+                .disabled(!state.liveTalkActive && !state.canStartLiveTalk)  // empty address: Freefall's own brain
                 .accessibilityHint("Opens the microphone and streams it to your live talk server")
         }
     }

@@ -547,12 +547,12 @@ struct SettingsView: View {
             Toggle(isOn: $state.liveTalkOn) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Live talk (beta)")
-                    Text("Talk naturally; a live voice model on your own server decides when you asked for something. The microphone stays on while live talk runs.")
+                    Text("Talk naturally: Freefall listens, answers aloud and acts. Leave the server address empty for Freefall's own brain; an address is a live voice model on your own server. The microphone stays on while live talk runs.")
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
             }
             LabeledContent("Server address") {
-                TextField("", text: $state.liveTalkURL, prompt: Text("wss://host/")).settingsField(230)
+                TextField("", text: $state.liveTalkURL, prompt: Text("empty: Freefall's own brain")).settingsField(230)
                     .accessibilityLabel("Live talk server address")
             }
             if !state.liveTalkURL.isEmpty && state.liveTalkAddress == nil {
