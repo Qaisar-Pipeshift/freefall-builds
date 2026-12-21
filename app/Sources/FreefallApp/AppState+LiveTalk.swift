@@ -46,7 +46,7 @@ extension AppState {
         let live: LiveTalkSession
         if local {
             liveTalkLocal = true
-            liveTalkSink = mic  // its voice through the echo-cancelled engine: the user can talk over it on speakers
+            liveTalkSink = nil  // set once the microphone runs, and only if this Mac echo-cancels there (below)
             speechChanged()  // Freefall's voice on: the planner's say lines are the conversation
             // Whatever voice the session speaks with at that moment (a settings change or reconnect swaps it).
             let output = AudioOutput.Cached()  // headphones: the user can talk over the voice
@@ -56,7 +56,7 @@ extension AppState {
                                     stopVoice: { ActiveVoice.shared.stop() },
                                     voiceStaysOutOfMic: { output() || (mic.echoCancelsVoice && ActiveVoice.shared.plays(through: mic)) })
             one.isBusy = { [weak self] in self?.session?.isPlanning ?? false }  // a silent long task keeps it open
-            one.onLog = { [weak self] m in DispatchQueue.main.async { self?.session?.events.log(m) } }
+            one.onLog = { m in LiveTalkLog.write(m) }  // a file the user can open (NSLog alone was out of reach)
             one.onStatus = { [weak self, weak one] line in
                 guard let self, let one, self.liveTalk === one else { return }
                 // Without echo cancelling the speakers' voice cannot be talked over: say so where the user looks.
@@ -127,9 +127,22 @@ extension AppState {
             return
         }
         overlay.model.restingState = .listening  // back to Listening after each answer
+        if liveTalkLocal && mic.echoCancelsVoice {
+            // Its voice plays where echo cancelling hears it, so the user can talk over it on speakers. Without
+            // echo cancelling it stays on its own player: on the microphone's fallback engine it could sit queued
+            // and live talk, thinking it still spoke, heard no one (2026-12-21).
+            liveTalkSink = mic
+            speechChanged()
+        }
+        if liveTalkLocal && !mic.echoCancelsVoice {
+            let why = mic.voiceProblem ?? "voice processing not available"
+            notify(CompanionNotice(short: "Live talk: no echo cancelling",
+                                   full: "This Mac did not turn on echo cancelling (\(why)). On speakers, Esc stops Freefall's voice; with headphones you can talk over it."),
+                   state: .error)
+        }
         if liveTalkLocal {
             // Which kind of conversation this Mac gives, and why: the first thing to read when it misbehaves.
-            session?.events.log(mic.echoCancelsVoice
+            LiveTalkLog.write(mic.echoCancelsVoice
                 ? "live talk: echo cancelling on: you can talk over Freefall's voice"
                 : "live talk: echo cancelling off (\(mic.voiceProblem ?? "voice processing not available")): "
                     + "on speakers Esc stops the voice; with headphones you can talk over it")

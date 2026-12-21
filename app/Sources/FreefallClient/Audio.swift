@@ -350,7 +350,10 @@ extension MicStreamer: LiveVoicePlaying {
             guard let f = voiceFormat else { return }
             (player, format) = (voicePlayer, f)
         } else {
-            guard let f = separatePlayer(rate: rate) else { return }
+            guard let f = separatePlayer(rate: rate) else {
+                pendingVoice = Data()  // no player to hear it on: dropped, never left waiting (it read as speaking)
+                return
+            }
             (player, format) = (outPlayer, f)
         }
         guard let buf = Self.floatBuffer(pendingVoice, format: format) else { return }
@@ -368,8 +371,13 @@ extension MicStreamer: LiveVoicePlaying {
 
     /// Voice scheduled or waiting to be (any thread).
     public var voiceQueued: Bool {
-        if countLock.withLock({ queuedSeconds > 0 }) { return true }
-        return voiceLock.withLock { !pendingVoice.isEmpty }
+        voiceLock.withLock {
+            // A stopped engine plays nothing, whatever is still counted as queued on it.
+            let playing = voiceFormat != nil ? engine.isRunning : (outEngine?.isRunning ?? false)
+            // Over 10 ms: adding and taking away buffer lengths leaves a rounding crumb (3e-17 s) that never
+            // plays, and "> 0" read it as speaking forever, so live talk never listened again (2026-12-21).
+            return !pendingVoice.isEmpty || (playing && countLock.withLock { queuedSeconds > 0.01 })
+        }
     }
 
     public func flushVoice() {

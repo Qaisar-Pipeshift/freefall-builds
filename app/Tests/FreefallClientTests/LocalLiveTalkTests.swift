@@ -128,6 +128,26 @@ import Testing
         #expect(!voice.plays(through: mic))
     }
 
+    @Test func aVoiceThatSeemsToPlayForeverDoesNotKeepLiveTalkDeaf() async throws {
+        // A voice that reads as playing without end (a rounding crumb counted as queued audio, 2026-12-21): after
+        // `stuckVoice` live talk listens again instead of ignoring the user for good.
+        let mic = FakeLiveMic(), clock = Clock()
+        final class Clips: @unchecked Sendable { var n = 0 }
+        let clips = Clips()
+        let live = LocalLiveTalk(mic: mic, voiceSpeaking: { true }, stopVoice: {}, now: { clock.t })
+        live.onClip = { _, _ in clips.n += 1 }
+        try live.start()
+        feed(live, mic, clock, 25, -20)  // heard while it "speaks": ignored
+        await MainActor.run {}
+        #expect(clips.n == 0)
+        feed(live, mic, clock, Int(LocalLiveTalk.stuckVoice / 0.04) + 20, -60)
+        feed(live, mic, clock, 25, -20)  // now the user is heard
+        feed(live, mic, clock, 20, -60)
+        await MainActor.run {}
+        #expect(clips.n == 1)
+        live.stop()
+    }
+
     @Test func clicksBreathsAndQuietSoundsAreNotTurns() {
         var d = TurnDetector()
         func run(_ n: Int, _ db: Double) -> [TurnDetector.Event] { (0..<n).compactMap { _ in d.feed(db: db, seconds: 0.04) } }

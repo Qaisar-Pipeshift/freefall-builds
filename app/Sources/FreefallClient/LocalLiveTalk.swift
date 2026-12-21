@@ -120,10 +120,29 @@ public final class LocalLiveTalk: LiveTalkSession, @unchecked Sendable {
     static let leakWindow: TimeInterval = 1.5
     static let overLeak = 10.0
 
+    /// Longer than any spoken line: a voice that seems to play for this long without a break is stuck, not
+    /// speaking, and live talk listens again (it heard no one while a voice sat queued, 2026-12-21).
+    static let stuckVoice: TimeInterval = 30
+    private var speakingSince: TimeInterval?
+
     func process(_ chunk: Data) {
-        let speaking = voiceSpeaking()
+        var speaking = voiceSpeaking()
         let overHeadphones = voiceStaysOutOfMic()
         let t = now()
+        if speaking {
+            let since = lock.withLock { () -> TimeInterval in
+                if speakingSince == nil { speakingSince = t }
+                return speakingSince ?? t
+            }
+            if t - since > Self.stuckVoice {
+                if t - since - Double(chunk.count / 2) / Double(LiveTalkURL.sampleRate) <= Self.stuckVoice {
+                    onLog?("live talk: the voice has seemed to play for \(Int(Self.stuckVoice)) s; listening again")
+                }
+                speaking = false
+            }
+        } else {
+            lock.withLock { speakingSince = nil }
+        }
         let level = SpeechGate.level(chunk), seconds = Double(chunk.count / 2) / Double(LiveTalkURL.sampleRate)
         var cutIn = false
         let (_, clip, log) = lock.withLock { () -> (TurnDetector.Event?, Data?, String?) in
@@ -194,7 +213,8 @@ public final class LocalLiveTalk: LiveTalkSession, @unchecked Sendable {
 
     func tick(busy: Bool = false) {
         let t = now()
-        let speaking = voiceSpeaking()
+        // As process() sees it: a voice stuck past `stuckVoice` is not speaking.
+        let speaking = voiceSpeaking() && lock.withLock { speakingSince.map { t - $0 <= Self.stuckVoice } ?? true }
         let cutInByVoice = speaking && voiceStaysOutOfMic()
         let (status, idle) = lock.withLock { () -> (String?, Bool) in
             let doing = cutInByVoice ? "speaking (talk to cut in)" : speaking ? "speaking (Esc stops it)"

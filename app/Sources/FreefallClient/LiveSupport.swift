@@ -220,7 +220,7 @@ public final class VoicePlayer {
     private var playingCount = 0
     /// Audio scheduled and not played back yet (any thread). A line is handed over faster than it plays, so
     /// this, not the handing over, says whether the voice is still audible.
-    public var isPlaying: Bool { playingLock.withLock { playingCount > 0 } }
+    public var isPlaying: Bool { playingLock.withLock { playingCount > 0 } && engine.isRunning }  // a stopped engine is silent
     /// A running engine keeps the output device awake: stop it this long
     /// after the last sound.
     static let idleStopS = 4.0
