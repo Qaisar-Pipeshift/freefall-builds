@@ -408,3 +408,38 @@ def test_voice_that_stays_on_this_mac_is_never_moved_to_deepseek(monkeypatch):
     cfg = Config(provider="deepseek:deepseek-flash", decider="local")
     serve_notes(cfg)
     assert cfg.stt == "off"  # nor OpenAI without its key (public #1250)
+
+
+def test_doctor_finds_a_key_in_the_apps_single_keychain_item(monkeypatch):
+    from types import SimpleNamespace
+
+    """Freefall.app keeps all keys in one item (one password prompt per update): its attributes list the names."""
+    monkeypatch.setenv("FREEFALL_KEYCHAIN_SERVICE", "ai.freefall.test")
+
+    def run(argv):
+        if argv[0].endswith("defaults"):
+            return SimpleNamespace(returncode=0, stdout="OpenRouter\n")
+        if "freefall-keys" in argv:
+            gena = '{"keys":["DEEPSEEK_API_KEY","OPENROUTER_API_KEY"],"migrated":true}'
+            return SimpleNamespace(returncode=0, stdout=f'attributes:\n    "gena"<blob>="{gena}"\n')
+        return SimpleNamespace(returncode=44, stdout="")
+
+    assert app_selection(run) == ("OpenRouter", True)
+
+    hexed = '{"keys":["AZURE_OPENAI_API_KEY"],"migrated":true}'.encode().hex().upper()
+
+    def hex_only(argv):  # security prints a blob it cannot show as text in hex; a longer name is not this one
+        if argv[0].endswith("defaults"):
+            return SimpleNamespace(returncode=0, stdout="OpenAI\n")
+        if "freefall-keys" in argv:
+            return SimpleNamespace(returncode=0, stdout=f'attributes:\n    "gena"<blob>=0x{hexed}  "..."\n')
+        return SimpleNamespace(returncode=44, stdout="")
+
+    assert app_selection(hex_only) == ("OpenAI", False)
+
+    def none(argv):
+        if argv[0].endswith("defaults"):
+            return SimpleNamespace(returncode=0, stdout="OpenRouter\n")
+        return SimpleNamespace(returncode=44, stdout="")
+
+    assert app_selection(none) == ("OpenRouter", False)

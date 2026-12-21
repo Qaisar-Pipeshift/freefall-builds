@@ -405,6 +405,8 @@ APP_PROVIDERS = {
 # Set by Freefall.app on the brain it starts: the key env var names it supplied
 # from the Keychain (names only, never values). Present = the app started us.
 APP_KEYS_ENV = "FREEFALL_APP_KEYS"
+# The one Keychain item Freefall.app keeps every key in (KeychainStore.bundleAccount).
+APP_KEYS_ITEM = "freefall-keys"
 
 
 def app_keychain_service() -> str:
@@ -434,7 +436,24 @@ def app_selection(run=_run_quiet) -> tuple[str | None, bool | None]:
     if account is None:
         return name, None
     k = run(["/usr/bin/security", "find-generic-password", "-s", app_keychain_service(), "-a", account])
+    if k is not None and k.returncode != 0:
+        # The app keeps all keys in one item (account APP_KEYS_ITEM); its attributes list the names saved.
+        b = run(["/usr/bin/security", "find-generic-password", "-s", app_keychain_service(), "-a", APP_KEYS_ITEM])
+        if b is not None and b.returncode == 0 and account in _keychain_item_names(b.stdout or ""):
+            return name, True
     return name, (None if k is None else k.returncode == 0)
+
+
+def _keychain_item_names(attributes: str) -> set[str]:
+    """The key names in the app's single item, from `security find-generic-password` output: its generic
+    attribute ("gena") holds them, printed as text or as hex."""
+    import re
+
+    m = re.search(r'"gena"<blob>=(?:0x([0-9A-Fa-f]+)|"(.*)")', attributes)
+    if not m:
+        return set()
+    text = bytes.fromhex(m.group(1)).decode("utf-8", "replace") if m.group(1) else m.group(2)
+    return set(re.findall(r"[A-Z][A-Z0-9_]*", text))
 
 
 def selected_key_report(cfg: Config, app_provider: str | None, app_key_saved: bool | None) -> list[str]:

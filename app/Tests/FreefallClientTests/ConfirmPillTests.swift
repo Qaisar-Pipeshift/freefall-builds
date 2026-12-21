@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import Security
 import SwiftUI
 import Testing
 
@@ -141,14 +142,24 @@ import FreefallCore
     }
 }
 
-@Test func aKeyIsRememberedUntilItIsReplacedOrRemoved() {
-    let keys = KeychainStore.Remembered()
-    keys.set("one", for: "A")
-    #expect(keys.get("A") == "one" && keys.get("B") == nil)
-    keys.set("two", for: "A")
-    #expect(keys.get("A") == "two")
-    keys.set(nil, for: "A")
-    #expect(keys.get("A") == nil)
+/// All keys in one Keychain item: one password prompt per update instead of one per key (2026-12-21: three on every
+/// install). Keys saved one per item by older builds are moved in on first read; "is it saved?" never reads a key.
+@Test func keysLiveInOneKeychainItemAndOlderOnesAreMovedIn() throws {
+    let items = KeychainStore.Items(service: "ai.freefall.test.\(UUID().uuidString)")  // its own service: no other test's
+    defer { items.removeAll() }
+    for (account, value) in [("DEEPSEEK_API_KEY", "ds-1"), ("FREEFALL_REMOTE_STT_API_KEY", "stt-2")] {  // as older builds saved them
+        let add: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: items.service,
+                                  kSecAttrAccount as String: account, kSecValueData as String: Data(value.utf8)]
+        try #require(SecItemAdd(add as CFDictionary, nil) == errSecSuccess)
+    }
+    #expect(items.has("DEEPSEEK_API_KEY") && items.accounts() == ["DEEPSEEK_API_KEY", "FREEFALL_REMOTE_STT_API_KEY"])
+    #expect(items.read("FREEFALL_REMOTE_STT_API_KEY") == "stt-2")  // the first read moves both in
+    #expect(items.legacyAccounts().isEmpty)
+    #expect(items.readIndex() == KeychainStore.Index(keys: ["DEEPSEEK_API_KEY", "FREEFALL_REMOTE_STT_API_KEY"], migrated: true))
+    #expect(items.save("tts-3", account: "FREEFALL_CUSTOM_SPEAK_API_KEY"))
+    #expect(items.delete("DEEPSEEK_API_KEY"))
+    #expect(items.accounts() == ["FREEFALL_CUSTOM_SPEAK_API_KEY", "FREEFALL_REMOTE_STT_API_KEY"] && !items.has("DEEPSEEK_API_KEY"))
+    #expect(items.read("FREEFALL_CUSTOM_SPEAK_API_KEY") == "tts-3" && items.read("DEEPSEEK_API_KEY") == nil)
 }
 
 @MainActor
