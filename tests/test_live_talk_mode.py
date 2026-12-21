@@ -157,3 +157,18 @@ def test_live_talk_ignores_a_turn_that_was_only_a_sound():
 
     started, events = asyncio.run(run())
     assert started == [("open notes",)] and events == []
+
+
+def test_one_brain_live_talk_speaks_an_answer_instead_of_showing_a_card():
+    """The user is listening, not reading: in one-brain live talk an answer card becomes a spoken say line."""
+    from test_brain import make
+
+    brain, provider, backend, _ = make(['answer "Sorry, I didn\'t catch that"\ndone "asked again"\n'])
+    brain.speak_answers = True
+    asyncio.run(brain.run("hmm"))
+    assert any(c.startswith('say "Sorry, I didn') for c in brain.confirmed), brain.confirmed
+    assert not any(c.startswith("answer") for c in brain.confirmed)
+
+    brain, provider, backend, _ = make(['answer "Paris is the capital"\ndone "answered"\n'])
+    asyncio.run(brain.run("capital of France?"))  # outside live talk the card stays a card
+    assert any(c.startswith("answer") for c in brain.confirmed), brain.confirmed

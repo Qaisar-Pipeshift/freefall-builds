@@ -525,6 +525,9 @@ class Brain:
         self.feedback: list[str] = []
         self.transcript: list[str] = []
         self.hints: list[str] = []
+        # One-brain live talk: the user listens rather than reads, so an answer card is spoken as a say line
+        # instead ("Sorry, I didn't catch that" sat in a card, 2026-12-21).
+        self.speak_answers = False
         # Hints that go to the model but stay out of run logs (the user's memory).
         self.private_hints: list[str] = []
         self.timings: list[ActionTiming] = []
@@ -1448,6 +1451,8 @@ class Brain:
             if assessment is not None:
                 assessment.cancel()
             return
+        if self.speak_answers and cmd.verb == "answer":
+            cmd.verb, cmd.raw = "say", f"say {quote(cmd.args['text'])}"
         self._turn_verbs.add(cmd.verb)
         if self.refuses(cmd):
             self._refuse(cmd, timing, assessment)

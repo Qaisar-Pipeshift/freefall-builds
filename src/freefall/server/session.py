@@ -1239,6 +1239,7 @@ class Session:
             raise
         if live_talk:
             b.hints.append(LIVE_CONVERSE_HINT if live_talk == "converse" else LIVE_TALK_HINT)
+            b.speak_answers = live_talk == "converse"
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
