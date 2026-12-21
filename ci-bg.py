@@ -108,7 +108,11 @@ for kind in KINDS:
         k = 100 / float(m.group(1)) if m else 1.0
         got.clear()
         text = f"hello from {kind}"
-        out = run(CLIENT, "act", "--mode", "background", f"click {gx * k:.0f} {gy * k:.0f}", f'type "{text}"', "press return")
+        # Behind: as in a Background task on an app it works in behind the user's windows, the frame shows Chrome
+        # alone, so the click is aimed at Chrome (--shown-app), not at the window that covers the spot.
+        view = [] if front else ["--shown-app", "Google Chrome"]
+        out = run(CLIENT, "act", "--mode", "background", *view, f"click {gx * k:.0f} {gy * k:.0f}", f'type "{text}"',
+                  "press return")
         sent = wait("sent", 3)
         ok = sent is not None and text in str(sent)
         failed += not ok

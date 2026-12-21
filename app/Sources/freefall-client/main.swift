@@ -101,7 +101,8 @@ case "act":
     if args.positional.isEmpty { fail("act needs at least one command line") }
     let mode = args.mode()
     if mode == .drive { fail("act refuses drive mode; use the app with explicit consent") }
-    Probe.act(lines: args.positional, mode: mode, app: args.app, preferAX: !args.flags.contains("no-ax"))
+    Probe.act(lines: args.positional, mode: mode, app: args.app, preferAX: !args.flags.contains("no-ax"),
+              shown: args.options["shown-app"])
 case "hit":
     // freefall-client hit --app NAME X Y (frame pixels): what AX sees at a point.
     guard let app = args.app, args.positional.count == 2, let x = Double(args.positional[0]), let y = Double(args.positional[1]) else {

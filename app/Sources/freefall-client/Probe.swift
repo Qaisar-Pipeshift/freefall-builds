@@ -71,9 +71,12 @@ enum Probe {
 
     /// Run command lines locally (no brain). Coordinates are frame pixels of
     /// the main display (or the display holding --app's first window).
-    static func act(lines: [String], mode: InputMode, app name: String?, preferAX: Bool = true) {
+    /// `shown`: Background's view of an app behind other windows (the frame shows it alone), as a session sets
+    /// it for a command planned on such a frame: points inside its windows go to it.
+    static func act(lines: [String], mode: InputMode, app name: String?, preferAX: Bool = true, shown: String? = nil) {
         let exec = Executor(mode: mode, targetApp: name)
         exec.preferAX = preferAX
+        if let shown { exec.shownPID = app(shown).processIdentifier }
         var display = Displays.main
         if let name, let a = Apps.find(name), let w = AXNode.application(pid: a.processIdentifier).windows.first?.frame {
             display = Displays.containing(CGPoint(x: w.midX, y: w.midY)) ?? display
@@ -81,7 +84,8 @@ enum Probe {
         let mapping = Displays.mapping(for: display)
         let pointerBefore = Displays.pointer
         let frontBefore = Apps.frontmost?.localizedName ?? "?"
-        print("mode=\(mode.rawValue) target=\(name ?? "app under point") frame=\(mapping.shotW)x\(mapping.shotH) display=\(display.id)")
+        let aim = name ?? shown.map { "shown alone: " + $0 } ?? "app under point"
+        print("mode=\(mode.rawValue) target=\(aim) frame=\(mapping.shotW)x\(mapping.shotH) display=\(display.id)")
         print("before: frontmost=\(frontBefore) pointer=\(fmt(pointerBefore))")
         var parser = LineParser(width: mapping.shotW, height: mapping.shotH)
         var parsed: [ParsedLine] = []
