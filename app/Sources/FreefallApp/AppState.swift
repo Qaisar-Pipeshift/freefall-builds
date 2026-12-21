@@ -449,6 +449,8 @@ final class AppState: ObservableObject {
     var liveTalkServerVoice = false
     /// Live talk with Freefall's own brain is running: its voice is on whatever Settings say (it is the conversation).
     var liveTalkLocal = false
+    /// One-brain live talk: Freefall's voice plays here (the microphone's echo-cancelled engine).
+    var liveTalkSink: MicStreamer?
 
     /// The Live model's voice plays only with Speak replies on (opt-in, off by
     /// default) and never in a quiet session.
@@ -478,7 +480,7 @@ final class AppState: ObservableObject {
         session?.speakLive = liveVoice
         var voice = speechSettings
         if liveTalkLocal { voice.enabled = true }
-        session?.setSpeech(liveTalkServerVoice ? nil : voice, key: speechKey)
+        session?.setSpeech(liveTalkServerVoice ? nil : voice, key: speechKey, sink: liveTalkLocal ? liveTalkSink : nil)
     }
 
     /// "Play a test reply" (onboarding and Settings > Voice): one fixed line in
@@ -1268,6 +1270,7 @@ final class AppState: ObservableObject {
         var voice = speechSettings
         if liveTalkLocal { voice.enabled = true }
         cfg.speech = liveTalkServerVoice ? nil : voice  // a live talk server voice keeps Freefall quiet across reconnects
+        cfg.speechSink = liveTalkLocal ? liveTalkSink : nil
         // Read only when the cloud voice is picked; it stays in this process.
         cfg.speechKey = { [weak self] in self?.speechKey() }
         // Push to talk's last path: Apple's speech, on this Mac only.

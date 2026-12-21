@@ -366,6 +366,12 @@ extension MicStreamer: LiveVoicePlaying {
         if !player.isPlaying { player.play() }
     }
 
+    /// Voice scheduled or waiting to be (any thread).
+    public var voiceQueued: Bool {
+        if countLock.withLock({ queuedSeconds > 0 }) { return true }
+        return voiceLock.withLock { !pendingVoice.isEmpty }
+    }
+
     public func flushVoice() {
         voiceLock.withLock {
             pendingVoice = Data()
@@ -443,4 +449,13 @@ public struct MicrophoneAudioWatch: Equatable, Sendable {
         warned = true
         return true
     }
+}
+
+
+/// Live talk with Freefall's own brain: its streamed voice plays on the microphone's engine, where echo cancelling
+/// hears it and takes it out of what the microphone sends, so the user can talk over it on the Mac's speakers.
+extension MicStreamer: PCMSink {
+    public func play(_ pcm: Data) { playVoice(pcm, rate: Self.voiceRateDefault) }
+    public func flush() { flushVoice() }
+    public var isPlaying: Bool { voiceQueued }
 }

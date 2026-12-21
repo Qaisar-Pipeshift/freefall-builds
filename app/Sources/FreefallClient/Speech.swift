@@ -62,18 +62,20 @@ public enum Speech {
     /// voice needs an OpenAI key; without one the on-device voice speaks.
     /// `openAIKey` gives the key of the picked engine: the caller never hands
     /// the OpenAI key to a custom server (AppState.speechKey).
-    public static func make(_ s: SpeechSettings, openAIKey: () -> String?) -> SpeechEngine? {
+    /// `sink`: where a streamed voice plays (live talk: the microphone's echo-cancelled engine); nil: its own player.
+    public static func make(_ s: SpeechSettings, openAIKey: () -> String?, sink: PCMSink? = nil) -> SpeechEngine? {
         guard s.enabled else { return nil }
         let local = SystemSpeech(voice: s.engine == .system ? s.voice : nil, rate: s.rate)
         if s.engine == .openai, let key = openAIKey()?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
             let voice = s.voice.flatMap { SpeechSettings.cloudVoices.contains($0) ? $0 : nil } ?? "alloy"
+            if let sink { return OpenAISpeech(key: key, voice: voice, rate: s.rate, sink: sink, fallback: local) }
             return OpenAISpeech(key: key, voice: voice, rate: s.rate, fallback: local)
         }
         if s.engine == .custom, let url = s.endpoint, let model = s.model, !model.isEmpty {
             // The speed is applied here, while playing: some servers refuse
             // `speed` on a streamed reply, and the voice would fall silent.
             return OpenAISpeech(key: openAIKey(), voice: s.voice ?? "alloy", rate: s.rate, endpoint: url, model: model,
-                                sendsSpeed: false, sink: VoicePlayer(rate: SpeechSettings.factor(rate: s.rate)),
+                                sendsSpeed: false, sink: sink ?? VoicePlayer(rate: SpeechSettings.factor(rate: s.rate)),
                                 fallback: local)
         }
         return local
@@ -95,6 +97,11 @@ public final class ActiveVoice: @unchecked Sendable {
     private weak var engine: SpeechEngine?
     public func set(_ e: SpeechEngine?) { lock.withLock { engine = e } }
     public var isSpeaking: Bool { lock.withLock { engine }?.isSpeaking ?? false }
+    /// The voice streams into `sink` (live talk: the echo-cancelled microphone engine hears it there).
+    public func plays(through sink: PCMSink) -> Bool {
+        guard let streamed = lock.withLock({ engine }) as? OpenAISpeech else { return false }
+        return streamed.sink === sink
+    }
     /// Silence it now; the engine is stopped on the main thread, where it is used.
     public func stop() {
         guard let e = lock.withLock({ engine }) else { return }

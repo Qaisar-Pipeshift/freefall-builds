@@ -109,6 +109,25 @@ import Testing
         live.stop()
     }
 
+    @Test func liveTalkPlaysTheVoiceWhereEchoCancellingHearsIt() throws {
+        // On the Mac's speakers the user can talk over Freefall only if echo cancelling knows the voice: in live
+        // talk a streamed voice plays on the microphone's engine (the sink), not a player of its own.
+        let url = try #require(URL(string: "https://voice.example/v1/audio/speech"))
+        let settings = SpeechSettings(enabled: true, engine: .custom, endpoint: url, model: "m")
+        let mic = PlayingSink(), voice = ActiveVoice()
+        let routed = try #require(Speech.make(settings, openAIKey: { "k" }, sink: mic) as? OpenAISpeech)
+        #expect(routed.sink === mic)
+        voice.set(routed)
+        #expect(voice.plays(through: mic))
+        let own = try #require(Speech.make(settings, openAIKey: { "k" }) as? OpenAISpeech)  // outside live talk
+        #expect(!(own.sink === mic))
+        voice.set(own)
+        #expect(!voice.plays(through: mic))
+        // The on-device voice cannot stream there: live talk on speakers then stays half duplex.
+        voice.set(Speech.make(SpeechSettings(enabled: true, engine: .system), openAIKey: { nil }, sink: mic))
+        #expect(!voice.plays(through: mic))
+    }
+
     @Test func clicksBreathsAndQuietSoundsAreNotTurns() {
         var d = TurnDetector()
         func run(_ n: Int, _ db: Double) -> [TurnDetector.Event] { (0..<n).compactMap { _ in d.feed(db: db, seconds: 0.04) } }

@@ -46,16 +46,21 @@ extension AppState {
         let live: LiveTalkSession
         if local {
             liveTalkLocal = true
+            liveTalkSink = mic  // its voice through the echo-cancelled engine: the user can talk over it on speakers
             speechChanged()  // Freefall's voice on: the planner's say lines are the conversation
             // Whatever voice the session speaks with at that moment (a settings change or reconnect swaps it).
             let output = AudioOutput.Cached()  // headphones: the user can talk over the voice
+            // The user can talk over the voice when it cannot reach the microphone: headphones, or echo cancelling
+            // that hears it (it plays on the microphone's engine and the Mac accepted voice processing there).
             let one = LocalLiveTalk(mic: mic, voiceSpeaking: { ActiveVoice.shared.isSpeaking },
-                                    stopVoice: { ActiveVoice.shared.stop() }, voiceStaysOutOfMic: { output() })
+                                    stopVoice: { ActiveVoice.shared.stop() },
+                                    voiceStaysOutOfMic: { output() || (mic.echoCancelsVoice && ActiveVoice.shared.plays(through: mic)) })
             one.isBusy = { [weak self] in self?.session?.isPlanning ?? false }  // a silent long task keeps it open
             one.onLog = { [weak self] m in DispatchQueue.main.async { self?.session?.events.log(m) } }
             one.onStatus = { [weak self, weak one] line in
                 guard let self, let one, self.liveTalk === one else { return }
-                self.liveTalkDetail = line
+                // Without echo cancelling the speakers' voice cannot be talked over: say so where the user looks.
+                self.liveTalkDetail = mic.echoCancelsVoice ? line : line + " · no echo cancelling"
             }
             live = one
         } else if let base = liveTalkAddress, LiveTalkURL.isDuplex(base), let url = LiveTalkURL.duplexEndpoint(base) {
@@ -110,6 +115,7 @@ extension AppState {
             session?.onScreenFrame = nil
             if liveTalkLocal {
                 liveTalkLocal = false
+                liveTalkSink = nil
                 speechChanged()
             }
             liveTalkActive = false
@@ -121,6 +127,13 @@ extension AppState {
             return
         }
         overlay.model.restingState = .listening  // back to Listening after each answer
+        if liveTalkLocal {
+            // Which kind of conversation this Mac gives, and why: the first thing to read when it misbehaves.
+            session?.events.log(mic.echoCancelsVoice
+                ? "live talk: echo cancelling on: you can talk over Freefall's voice"
+                : "live talk: echo cancelling off (\(mic.voiceProblem ?? "voice processing not available")): "
+                    + "on speakers Esc stops the voice; with headphones you can talk over it")
+        }
         overlay.model.set(state: .listening)
     }
 
@@ -172,6 +185,7 @@ extension AppState {
         if liveTalkServerVoice || liveTalkLocal {
             liveTalkServerVoice = false
             liveTalkLocal = false
+            liveTalkSink = nil
             speechChanged()  // Freefall's own voice back as Settings say
         }
         if overlay.model.state == .listening { overlay.model.set(state: taskIsRunning ? .working : .idle) }
