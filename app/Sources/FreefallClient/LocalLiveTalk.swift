@@ -19,6 +19,8 @@ public final class LocalLiveTalk: LiveTalkSession, @unchecked Sendable {
     /// A short live status for the popover ("listening", "hearing you", "speaking").
     public var onStatus: ((String) -> Void)?
     public var onLog: ((String) -> Void)?
+    /// A task is running (read on the main thread): live talk stays open through a long silent task.
+    public var isBusy: (() -> Bool)?
 
     private let mic: MicrophoneStreaming
     private let voiceSpeaking: () -> Bool
@@ -70,7 +72,8 @@ public final class LocalLiveTalk: LiveTalkSession, @unchecked Sendable {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 250_000_000)
                 if Task.isCancelled { return }
-                self?.tick()
+                let busy = await MainActor.run { self?.isBusy?() ?? false }
+                self?.tick(busy: busy)
             }
         }
         lock.withLock { watcher = task }
@@ -130,14 +133,14 @@ public final class LocalLiveTalk: LiveTalkSession, @unchecked Sendable {
         }
     }
 
-    func tick() {
+    func tick(busy: Bool = false) {
         let t = now()
         let speaking = voiceSpeaking()
         let (status, idle) = lock.withLock { () -> (String?, Bool) in
             let doing = gate.speaking ? "hearing you" : speaking ? "speaking" : "listening"
             var line: String?
             if doing != lastStatus { lastStatus = doing; line = doing }
-            if speaking { lastActivity = t }
+            if speaking || busy { lastActivity = t }
             return (line, t - lastActivity >= idleTimeout)
         }
         if let status { DispatchQueue.main.async { [weak self] in self?.onStatus?(status) } }

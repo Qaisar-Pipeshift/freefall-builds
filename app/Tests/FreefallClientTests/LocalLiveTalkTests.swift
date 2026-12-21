@@ -43,4 +43,72 @@ import Testing
         #expect(voice.stops == 1)
         live.stop()
     }
+
+    final class PlayingSink: PCMSink, @unchecked Sendable {
+        private let lock = NSLock()
+        private var _playing = false
+        var playing: Bool { get { lock.withLock { _playing } } set { lock.withLock { _playing = newValue } } }
+        func play(_ pcm: Data) {}
+        func flush() { playing = false }
+        var isPlaying: Bool { playing }
+    }
+
+    @Test func theCloudVoiceSpeaksAsLongAsItsAudioIsStillPlaying() {
+        // A line is handed to the player faster than it plays: what is still queued is what the user hears.
+        let sink = PlayingSink()
+        let tts = OpenAISpeech(key: "k", sink: sink)
+        #expect(!tts.isSpeaking)
+        sink.playing = true
+        #expect(tts.isSpeaking)
+        tts.stop()
+        #expect(!tts.isSpeaking)
+    }
+
+    final class Engine: SpeechEngine, @unchecked Sendable {
+        let name = "fake"
+        var speaking = false
+        var stops = 0
+        func speak(_ text: String) { speaking = true }
+        func stop() { stops += 1; speaking = false }
+        var isSpeaking: Bool { speaking }
+    }
+
+    @Test func liveTalkHearsWhicheverVoiceTheSessionUsesNow() async {
+        // A settings change or a reconnect swaps the engine: cut-in follows the new one.
+        // (A local instance: tests run in parallel and sessions set the shared one.)
+        let voice = ActiveVoice(), first = Engine(), second = Engine()
+        voice.set(first)
+        first.speaking = true
+        #expect(voice.isSpeaking)
+        voice.set(second)
+        #expect(!voice.isSpeaking)
+        second.speaking = true
+        await MainActor.run { voice.stop() }  // on the main thread: at once
+        #expect(second.stops == 1 && first.stops == 0)
+    }
+
+    @Test func aLongSilentTaskKeepsLiveTalkOpen() throws {
+        final class Clock: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _t = 0.0, _busy = false
+            var t: Double { get { lock.withLock { _t } } set { lock.withLock { _t = newValue } } }
+            var busy: Bool { get { lock.withLock { _busy } } set { lock.withLock { _busy = newValue } } }
+        }
+        let clock = Clock()
+        let live = LocalLiveTalk(mic: FakeLiveMic(), voiceSpeaking: { false }, stopVoice: {}, idleTimeout: 60,
+                                 now: { clock.t })
+        live.isBusy = { clock.busy }  // its own watcher sees the same task state as these ticks
+        try live.start()
+        clock.busy = true
+        clock.t = 600
+        live.tick(busy: true)  // ten minutes into a task that says nothing
+        #expect(live.isRunning)
+        clock.busy = false
+        clock.t = 659
+        live.tick()
+        #expect(live.isRunning)
+        clock.t = 661  // a minute after the task, no one talking
+        live.tick()
+        #expect(!live.isRunning)
+    }
 }

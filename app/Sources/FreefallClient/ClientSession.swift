@@ -166,6 +166,10 @@ public final class ClientSession {
     var tap: UserInputTap?
     var history: FrameHistory
     var frames: [UInt32: Mapping] = [:]
+    /// Background: the app each recent frame showed alone (absent: the whole display). A command's point is
+    /// aimed by the view of the frame it was planned on, whatever the capture shows by the time it runs.
+    var frameViews: [UInt32: pid_t] = [:]
+    var latestView: pid_t?
     var latest: Mapping?
     /// Runs dry-run commands. Internal so tests can read what it recorded.
     let simulation = Executor(mode: .dryRun)
@@ -274,7 +278,11 @@ public final class ClientSession {
     var mayTalk: Bool { brainVerified || config.ownerToken == nil }
 
     /// Speaks `say` lines; nil = silent. Replaceable (tests use a fake).
-    public var speaker: SpeechEngine?
+    public var speaker: SpeechEngine? {
+        didSet { ActiveVoice.shared.set(speaker) }
+    }
+    /// A brain task is planning or acting (main thread).
+    public var isPlanning: Bool { planning }
 
     /// For a drawing at a point: the window under it (the drawing follows it)
     /// and the password fields of the app to check (frames only). Tests
@@ -1050,9 +1058,13 @@ public final class ClientSession {
         send(EventType.mediaFrameMeta, f.meta)
         history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect)
         frames[f.seq] = f.mapping
-        if frames.count > 64, let oldest = frames.keys.min() { frames[oldest] = nil }
+        frameViews[f.seq] = f.appPID
+        if frames.count > 64, let oldest = frames.keys.min() {
+            frames[oldest] = nil
+            frameViews[oldest] = nil
+        }
         latest = f.mapping
-        executor.shownPID = f.appPID  // points of what the brain sees last mean that app (nil: the app under them)
+        latestView = f.appPID
         events.frame(f)
         refreshElements(seq: f.seq, mapping: f.mapping)
     }
@@ -1656,6 +1668,9 @@ public final class ClientSession {
         }
         let ticket = generation
         let mapping = cmd.frame_seq.flatMap { frames[$0] } ?? latest
+        // The app the planning frame showed alone (nil: the whole display), like its mapping.
+        let view: pid_t?
+        if let seq = cmd.frame_seq, frames[seq] != nil { view = frameViews[seq] } else { view = latestView }
         let parsed = CommandParser.parse(cmd.line, width: mapping?.shotW, height: mapping?.shotH)
         guard let p = parsed, let command = p.command else {
             var reason = "unparsed"
@@ -1710,6 +1725,7 @@ public final class ClientSession {
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
+            backend.shownPID = view  // on the input queue, just before the command it is for
             let out = backend.execute(command, mapping: mapping)
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }

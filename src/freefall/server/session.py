@@ -730,7 +730,8 @@ class Session:
             # Said while a task runs: the running plan takes it (correct, queue or stop) instead of refusing it
             # as busy ("Speech recognized. Task did not start.", 2026-12-20). A task still starting gets a
             # moment to reach its plan; a short job (an instant command) a moment to end.
-            for _ in range(40):
+            # One-brain live talk never drops what the user said: it waits longer for the turn to free.
+            for _ in range(300 if live_talk == "converse" else 40):
                 if not self.turn_busy():
                     break
                 b = self.planning
@@ -740,6 +741,7 @@ class Session:
                     return
                 await asyncio.sleep(0.05)
             if live_talk and self.turn_busy():
+                log("live talk: heard while the turn stayed busy; not started")
                 return  # a Live act or Guide holds the turn: the conversation goes on
             if not self.guard_tripped():
                 # spoken by the user; the flag only when set, so start's other callers and stand-ins see no change
@@ -1206,7 +1208,9 @@ class Session:
         # Instant commands ("scroll down", "next tab", ...) run without a model.
         # A task re-activated from the list or sent to a named provider is
         # always planned by the model.
-        if routine is None and key is None and provider is None:
+        # One-brain live talk: the planner is the voice too, so every sentence goes to it (an instant command
+        # would act without a word, and the user hears silence where the answer belongs).
+        if routine is None and key is None and provider is None and live_talk != "converse":
             # Browser shortcuts need the app input goes to: the target, else
             # the app the client reports in front (None when it does not say).
             front = self.state.get("frontmost_app")

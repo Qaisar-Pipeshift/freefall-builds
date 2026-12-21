@@ -126,4 +126,36 @@ import Testing
         drain(c)
         #expect(box.requests.isEmpty)
     }
+
+    @Test func aDrawingLayerChangeRebuildsTheWholeDisplayFilterInTurn() {
+        let (c, box) = capturer()
+        let herdr = ScreenCapturer.ShownApp(pid: 20, name: "Herdr")
+        c.queue.sync {
+            c.wholeDirty = true
+            c.switchShownIfDue()
+        }
+        #expect(box.requests.count == 1 && box.requests[0] == nil)  // the whole display, built again
+        let rebuilt = box.pending
+        rebuilt?(true)
+        drain(c)
+        c.showOnly(herdr)
+        drain(c)
+        let toHerdr = box.pending
+        c.queue.sync {
+            c.wholeDirty = true  // the drawing layer changed while switching to Herdr
+            c.switchShownIfDue()
+        }
+        #expect(box.requests == [nil, herdr])  // never a whole-display filter over the single app
+        toHerdr?(true)
+        drain(c)
+        #expect(box.requests == [nil, herdr])  // still Herdr: the rebuild waits for the whole display
+        c.showOnly(nil)
+        drain(c)
+        #expect(box.requests == [nil, herdr, nil])
+        let back = box.pending
+        back?(true)
+        drain(c)
+        c.queue.sync { c.switchShownIfDue() }
+        #expect(box.requests.count == 3)  // built with the current layer: nothing left to do
+    }
 }

@@ -99,3 +99,33 @@ def test_start_adds_the_hint_only_for_live_talk(monkeypatch):
 
     assert LIVE_TALK_HINT in asyncio.run(run(True))
     assert LIVE_TALK_HINT not in asyncio.run(run(False))
+
+
+def test_one_brain_live_talk_gets_the_conversation_hint_and_no_instant_command():
+    """With Freefall's own brain as the voice (converse), even "scroll down" goes to the planner, which says a few
+    words and then acts: an instant command would act in silence (2026-12-20: "sometimes she speaks, sometimes
+    does not")."""
+    from freefall.brain.prompt import LIVE_CONVERSE_HINT
+
+    async def run(live, text):
+        s, _ = _session()
+        hints, instant = [], []
+        real = s.brain
+
+        def brain(*a, **k):
+            b = real(*a, **k)
+            hints.append(b.hints)
+            return b
+
+        s.brain = brain
+        s.start_instant = lambda *a, **k: instant.append(a)
+        await s.start(text, mode="dry-run", user=True, live_talk=live)
+        if s.job:
+            s.job.cancel()
+        await s.close()
+        return (hints[0] if hints else None), instant
+
+    hints, instant = asyncio.run(run("converse", "scroll down"))
+    assert instant == [] and LIVE_CONVERSE_HINT in hints and LIVE_TALK_HINT not in hints
+    hints, instant = asyncio.run(run(True, "scroll down"))
+    assert instant and hints is None  # the voice-model path keeps instant commands

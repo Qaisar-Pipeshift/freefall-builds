@@ -86,6 +86,22 @@ public extension SpeechEngine {
     var isSpeaking: Bool { false }
 }
 
+/// The voice the running session speaks with, readable from any thread: live talk checks it for every
+/// microphone chunk and stops it when the user talks over it. Set by ClientSession whenever its speaker
+/// changes (a settings change or a new session swaps the engine).
+public final class ActiveVoice: @unchecked Sendable {
+    public static let shared = ActiveVoice()
+    private let lock = NSLock()
+    private weak var engine: SpeechEngine?
+    public func set(_ e: SpeechEngine?) { lock.withLock { engine = e } }
+    public var isSpeaking: Bool { lock.withLock { engine }?.isSpeaking ?? false }
+    /// Silence it now; the engine is stopped on the main thread, where it is used.
+    public func stop() {
+        guard let e = lock.withLock({ engine }) else { return }
+        if Thread.isMainThread { e.stop() } else { DispatchQueue.main.async { e.stop() } }
+    }
+}
+
 public final class SystemSpeech: SpeechEngine {
     public let name = "system"
     let synth = AVSpeechSynthesizer()
@@ -131,6 +147,12 @@ public final class SystemSpeech: SpeechEngine {
 public protocol PCMSink: AnyObject {
     func play(_ pcm: Data)
     func flush()
+    /// Audio still to be heard (any thread).
+    var isPlaying: Bool { get }
+}
+
+public extension PCMSink {
+    var isPlaying: Bool { false }
 }
 
 extension VoicePlayer: PCMSink {}
@@ -162,11 +184,11 @@ public final class OpenAISpeech: SpeechEngine {
     private var worker: Task<Void, Never>?
     private var generation = 0
     private var lastPlay = -10.0
-    /// Speaking: lines still being fetched, or audio handed to the player within the last second (its tail).
+    /// Speaking: lines still being fetched, audio still queued in the player, the on-device fallback talking,
+    /// or audio handed over a moment ago and not scheduled yet.
     public var isSpeaking: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return worker != nil || ProcessInfo.processInfo.systemUptime - lastPlay < 1.0
+        let fetching = lock.withLock { worker != nil || ProcessInfo.processInfo.systemUptime - lastPlay < 0.3 }
+        return fetching || sink.isPlaying || (fallback?.isSpeaking ?? false)
     }
 
     public init(key: String?, voice: String = "alloy", rate: Double = 0.5, endpoint: URL = OpenAISpeech.endpoint,
@@ -215,6 +237,7 @@ public final class OpenAISpeech: SpeechEngine {
         queue.removeAll()
         worker?.cancel()
         worker = nil
+        lastPlay = -10  // silenced: not speaking, even within the moment after the last chunk
         lock.unlock()
         sink.flush()
         fallback?.stop()

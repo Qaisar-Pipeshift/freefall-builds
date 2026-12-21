@@ -268,6 +268,8 @@ public final class Executor {
     /// `point`: where the command lands. Keys and text go to the app in use.
     func touchesHidden(_ cmd: Command, at point: CGPoint?) -> Bool {
         guard !hiddenApps.isEmpty, !["say", "done", "note", "task", "wait", "open", "release"].contains(cmd.verb) else { return false }
+        // Background, one app shown alone: the point is in that app, whatever window covers it.
+        if let shown = shownTarget(at: point) { return HiddenApps.owns(shown, in: hiddenApps) }
         if let point { return HiddenApps.owns(Apps.pidAt(point, excluding: [ownPID]) ?? targetPID(at: point), in: hiddenApps) }
         return HiddenApps.inFront(hiddenApps) || HiddenApps.owns(targetPID(at: nil), in: hiddenApps)
     }

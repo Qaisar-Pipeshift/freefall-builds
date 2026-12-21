@@ -211,9 +211,16 @@ public final class VoicePlayer {
     private var attached = false
     /// Buffers scheduled and not played yet, for the current `epoch` only:
     /// the callbacks of flushed buffers belong to an older one.
-    private var queued = 0
+    private var queued = 0 {
+        didSet { playingLock.withLock { playingCount = queued } }
+    }
     private var epoch = 0
     private var uses = 0
+    private let playingLock = NSLock()
+    private var playingCount = 0
+    /// Audio scheduled and not played back yet (any thread). A line is handed over faster than it plays, so
+    /// this, not the handing over, says whether the voice is still audible.
+    public var isPlaying: Bool { playingLock.withLock { playingCount > 0 } }
     /// A running engine keeps the output device awake: stop it this long
     /// after the last sound.
     static let idleStopS = 4.0

@@ -101,6 +101,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     var wantShown: ShownApp?
     var shownPending = false
     var shownFailedAt = -Double.infinity
+    /// The whole-display filter must be built again (the drawing layer changed); applied when it is the view.
+    var wholeDirty = false
     /// The whole-display capture's display (nil for a target-app capture, which never switches).
     var screenDisplay: SCDisplay?
     /// A whole-display capture: it may show one app alone (set at start; tests set it).
@@ -143,8 +145,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// Capture queue: start the switch the session asked for, unless one is in flight, the display is
     /// switching, or the last attempt failed under 2 s ago.
     func switchShownIfDue() {
-        guard canShowOne, bound == nil, !stopped, wantShown != shown, !shownPending, !regionPending, movingTo == nil,
-              clock.now() - shownFailedAt >= 2 else { return }
+        guard canShowOne, bound == nil, !stopped, wantShown != shown || (wantShown == nil && wholeDirty), !shownPending,
+              !regionPending, movingTo == nil, clock.now() - shownFailedAt >= 2 else { return }
         let want = wantShown
         shownPending = true
         regionPending = true
@@ -156,14 +158,18 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
                 self.shownPending = false
                 self.regionPending = false
                 if ok, !self.stopped {
+                    if want == nil { self.wholeDirty = false }  // built just now, with the current drawing layer
+                    let changed = self.shown != want
                     self.shown = want
                     if let filter { self.snapshotFilter = filter }
                     self.filterGeneration &+= 1
                     self.regionSince = applied
                     self.gate.reset()
                     self.lastSent = -.infinity  // a picture of the new view at once
-                    self.onLog?(want.map { "capture shows only \($0.name) (the app worked in, behind other windows)" }
-                        ?? "capture shows the whole display")
+                    if changed {
+                        self.onLog?(want.map { "capture shows only \($0.name) (the app worked in, behind other windows)" }
+                            ?? "capture shows the whole display")
+                    }
                 } else if !self.stopped {
                     self.shownFailedAt = self.clock.now()
                     self.onLog?("capture could not switch to \(want?.name ?? "the whole display"); trying again")
@@ -549,21 +555,14 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// model: rebuild the filter of a running full-display capture.
     func followDrawLayer(_ d: SCDisplay) {
         guard drawObserver == nil else { return }
-        let includeOwn = options.includeOwnWindows, hidden = options.hiddenApps
         drawObserver = NotificationCenter.default.addObserver(forName: DrawOverlayController.windowsChanged, object: nil,
                                                               queue: .main) { [weak self] _ in
-            guard let self, let s = self.stream else { return }
-            Task {
-                // One app shown alone: no drawing or other window is in the picture; the whole-display filter
-                // is built afresh when the view goes back.
-                if self.queue.sync(execute: { self.shown != nil || self.shownPending }) { return }
-                guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-                else { return }
-                let me = ProcessInfo.processInfo.processIdentifier
-                let filter = Self.displayFilter(d, content: content, includeOwn: includeOwn, me: me, hidden: hidden)
-                guard (try? await s.updateContentFilter(filter)) != nil else { return }
-                self.covered = Self.hiddenPIDs(content, hidden)
-                self.queue.async { self.snapshotFilter = filter }  // quiet-stream snapshots see the same windows
+            // Rebuilt through the view switch, in order with it (capture queue): a whole-display filter can
+            // never land after, and over, one that shows a single app. While one app is shown it waits for
+            // the whole display to come back; before the stream runs, for start to finish.
+            self?.queue.async { [weak self] in
+                self?.wholeDirty = true
+                self?.switchShownIfDue()
             }
         }
     }
