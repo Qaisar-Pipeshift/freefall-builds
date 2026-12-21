@@ -178,7 +178,7 @@ else:
         'tell application "TextEdit"\nactivate\nmake new document\n'
         "set bounds of front window to {40, 40, 940, 700}\nend tell"
     )
-    print("cover:", run("osascript", "-e", cover, timeout=20), flush=True)
+    print("cover:", run("osascript", "-e", cover, timeout=10), flush=True)
     time.sleep(2)
     x, y, bar, width = ready
     probe = f"{x + 200},{y + bar + 150},200,150"  # inside the page, under the TextEdit window
@@ -199,6 +199,8 @@ else:
     run("screencapture", "-x", "shots-bg/view-screen.png", timeout=10)
 print(f"\nBACKGROUND VIEW: {'shows the covered app' if view_ok else 'FAILED'}")
 run("pkill", "-x", "Google Chrome")
+run("pkill", "-x", "TextEdit")  # nothing of these checks left running for the packaging steps after them
+run("pkill", "-x", "osascript")
 import os
 
 sys.stdout.flush()
