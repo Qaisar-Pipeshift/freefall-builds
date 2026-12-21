@@ -157,11 +157,6 @@ for front in (False, True):
     print(out)
     run("screencapture", "-x", f"shots-bg/scroll-{'front' if front else 'behind'}.png", timeout=10)
 print(f"\nBACKGROUND SCROLL: {moved}/2 moved")
-run("pkill", "-x", "Google Chrome")
-import os
-
-sys.stdout.flush()
-os._exit(0)
 
 # Background view: Chrome (a green page) covered by a TextEdit window. The whole display shows TextEdit at the probe;
 # Background's view of the app worked in shows Chrome alone, at its place, so the probe must be green there.
@@ -203,3 +198,8 @@ else:
           f"app alone {alone} ({'the page' if view_ok else 'NOT the page'})")
     run("screencapture", "-x", "shots-bg/view-screen.png", timeout=10)
 print(f"\nBACKGROUND VIEW: {'shows the covered app' if view_ok else 'FAILED'}")
+run("pkill", "-x", "Google Chrome")
+import os
+
+sys.stdout.flush()
+os._exit(0)
