@@ -48,8 +48,9 @@ extension AppState {
             liveTalkLocal = true
             speechChanged()  // Freefall's voice on: the planner's say lines are the conversation
             // Whatever voice the session speaks with at that moment (a settings change or reconnect swaps it).
+            let output = AudioOutput.Cached()  // headphones: the user can talk over the voice
             let one = LocalLiveTalk(mic: mic, voiceSpeaking: { ActiveVoice.shared.isSpeaking },
-                                    stopVoice: { ActiveVoice.shared.stop() })
+                                    stopVoice: { ActiveVoice.shared.stop() }, voiceStaysOutOfMic: { output() })
             one.isBusy = { [weak self] in self?.session?.isPlanning ?? false }  // a silent long task keeps it open
             one.onLog = { [weak self] m in DispatchQueue.main.async { self?.session?.events.log(m) } }
             one.onStatus = { [weak self, weak one] line in

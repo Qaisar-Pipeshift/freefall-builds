@@ -67,6 +67,48 @@ import Testing
         live.stop()
     }
 
+    @Test func throughHeadphonesTheUserTalksOverTheVoice() async throws {
+        // The voice never reaches the microphone (AudioOutput.keepsVoiceFromMic): speaking over it stops it at once
+        // and the words become the next turn, as in a real conversation.
+        let mic = FakeLiveMic(), voice = Voice(), clock = Clock()
+        final class Clips: @unchecked Sendable { var n = 0 }
+        let clips = Clips()
+        let live = LocalLiveTalk(mic: mic, voiceSpeaking: { voice.speaking }, stopVoice: { voice.stop() },
+                                 voiceStaysOutOfMic: { true }, now: { clock.t })
+        live.onClip = { _, _ in clips.n += 1 }
+        try live.start()
+        feed(live, mic, clock, 25, -60)
+        voice.speaking = true
+        feed(live, mic, clock, 25, -55)  // a little of it leaks in: not the user
+        #expect(voice.stops == 0)
+        feed(live, mic, clock, 25, -20)  // "no, wait, open Mail instead"
+        #expect(voice.stops == 1 && !voice.speaking)
+        feed(live, mic, clock, 25, -20)  // they go on talking through the moment after the voice stopped
+        feed(live, mic, clock, 25, -60)
+        await MainActor.run {}
+        #expect(clips.n == 1)
+        live.stop()
+    }
+
+    @Test func aLoudLeakIsNotTakenForTheUser() async throws {
+        // A loud headset, or a Bluetooth speaker taken for one: the voice leaks in loud. The user has to beat it.
+        let mic = FakeLiveMic(), voice = Voice(), clock = Clock()
+        final class Clips: @unchecked Sendable { var n = 0 }
+        let clips = Clips()
+        let live = LocalLiveTalk(mic: mic, voiceSpeaking: { voice.speaking }, stopVoice: { voice.stop() },
+                                 voiceStaysOutOfMic: { true }, now: { clock.t })
+        live.onClip = { _, _ in clips.n += 1 }
+        try live.start()
+        feed(live, mic, clock, 25, -60)
+        voice.speaking = true
+        feed(live, mic, clock, 75, -28)  // three seconds of its own voice, loud
+        voice.speaking = false
+        feed(live, mic, clock, 25, -60)
+        await MainActor.run {}
+        #expect(voice.stops == 0 && clips.n == 0)
+        live.stop()
+    }
+
     @Test func clicksBreathsAndQuietSoundsAreNotTurns() {
         var d = TurnDetector()
         func run(_ n: Int, _ db: Double) -> [TurnDetector.Event] { (0..<n).compactMap { _ in d.feed(db: db, seconds: 0.04) } }

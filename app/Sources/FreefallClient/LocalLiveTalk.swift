@@ -25,6 +25,8 @@ public final class LocalLiveTalk: LiveTalkSession, @unchecked Sendable {
     private let mic: MicrophoneStreaming
     private let voiceSpeaking: () -> Bool
     private let stopVoice: () -> Void
+    /// The voice plays through headphones: the user may talk over it (AudioOutput.keepsVoiceFromMic).
+    private let voiceStaysOutOfMic: () -> Bool
     private let now: () -> TimeInterval
     private let idleTimeout: TimeInterval
     private let work = DispatchQueue(label: "freefall.local-live-talk")
@@ -37,6 +39,8 @@ public final class LocalLiveTalk: LiveTalkSession, @unchecked Sendable {
     private var turns = TurnDetector()
     /// Freefall's voice was heard until then (its echo lingers a moment after the audio ends).
     private var voiceUntil = -Double.infinity
+    /// Levels heard while the voice played through headphones (what leaks in), newest last.
+    private var leak: [(t: Double, db: Double)] = []
     private var lastStatus = ""
     /// Diagnostics for the log every `diagEvery` s: the room and the loudest sound heard, turns detected and sent.
     private var diag = (quietest: 0.0, loudest: -120.0, turns: 0, sent: 0, since: 0.0)
@@ -45,11 +49,13 @@ public final class LocalLiveTalk: LiveTalkSession, @unchecked Sendable {
     private var watcher: Task<Void, Never>?
 
     public init(mic: MicrophoneStreaming, voiceSpeaking: @escaping () -> Bool, stopVoice: @escaping () -> Void,
+                voiceStaysOutOfMic: @escaping () -> Bool = { false },
                 idleTimeout: TimeInterval = LiveTalk.idleTimeout,
                 now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.mic = mic
         self.voiceSpeaking = voiceSpeaking
         self.stopVoice = stopVoice
+        self.voiceStaysOutOfMic = voiceStaysOutOfMic
         self.idleTimeout = idleTimeout
         self.now = now
         lastActivity = now()
@@ -105,15 +111,21 @@ public final class LocalLiveTalk: LiveTalkSession, @unchecked Sendable {
     /// Tests: wait until queued microphone work is done.
     func drain() { work.sync {} }
 
-    /// Freefall's voice reaches the microphone through the speakers (no echo cancelling covers it), so while it
-    /// talks, and `voiceTail` after, nothing heard is the user's turn: it heard itself, cut its own reply off and
-    /// sent the echo as "嗯。" (2026-12-21). Esc or the talk shortcut stops the voice.
+    /// From the speakers Freefall's voice reaches the microphone as loud as the user (no echo cancelling covers it),
+    /// so while it talks, and `voiceTail` after, nothing heard is the user's turn: it heard itself, cut its own
+    /// reply off and sent the echo as "嗯。" (2026-12-21); Esc or the talk shortcut stops it. Through headphones the
+    /// user can talk over it: speech that beats what leaks in stops the voice and becomes the next turn.
     static let voiceTail: TimeInterval = 0.5
+    /// Headphones: what leaks into the microphone over this long sets the bar, and speech must beat it by this much.
+    static let leakWindow: TimeInterval = 1.5
+    static let overLeak = 10.0
 
     func process(_ chunk: Data) {
         let speaking = voiceSpeaking()
+        let overHeadphones = voiceStaysOutOfMic()
         let t = now()
         let level = SpeechGate.level(chunk), seconds = Double(chunk.count / 2) / Double(LiveTalkURL.sampleRate)
+        var cutIn = false
         let (_, clip, log) = lock.withLock { () -> (TurnDetector.Event?, Data?, String?) in
             guard !stopped else { return (nil, nil, nil) }
             ring.append(pcm: chunk)
@@ -127,15 +139,31 @@ public final class LocalLiveTalk: LiveTalkSession, @unchecked Sendable {
                 diag = (level, level, 0, 0, t)
             }
             if speaking { voiceUntil = t + Self.voiceTail }
-            if speaking || t < voiceUntil {
-                turns.reset()  // its own voice: heard, never taken for the user
+            let voiceOn = speaking || t < voiceUntil
+            if voiceOn && !overHeadphones {
+                turns.reset()  // its own voice from the speakers: heard, never taken for the user
                 mark = ring.total
                 return (nil, nil, log)
             }
-            let event = turns.feed(db: level, seconds: seconds)
+            var bar: Double?
+            if voiceOn && !turns.active {  // only to start a turn: once the user talks over it, the voice is stopped
+                // Headphones: the user may talk over the voice. Whatever leaks in (a loud headset, a Bluetooth
+                // speaker taken for one) sets the bar: speech must beat the loudest of it by `overLeak` dB. The
+                // newest moments are left out, so the user's own first syllables never raise the bar.
+                leak.append((t, level))
+                leak.removeAll { t - $0.t > Self.leakWindow }
+                let heard = leak.filter { t - $0.t >= turns.startSeconds + 0.04 }.map(\.db).max()
+                // Nothing measured yet (the voice just started): nothing counts as the user until it is.
+                bar = heard.map { $0 + Self.overLeak } ?? .infinity
+            } else if !voiceOn {
+                leak.removeAll()
+            }
+            let event = turns.feed(db: level, seconds: seconds, bar: bar, learnRoom: !voiceOn)
+            if event == .started && voiceOn { cutIn = true }
             switch event {
             case .started:
                 // The clip starts a little before the first sound the detector was sure of.
+                if voiceOn { leak.removeAll() }
                 mark = max(0, ring.total - Int((turns.startSeconds + Self.preroll) * Double(LiveTalkURL.sampleRate)))
                 lastActivity = t
                 diag.turns += 1
@@ -151,6 +179,10 @@ public final class LocalLiveTalk: LiveTalkSession, @unchecked Sendable {
             }
         }
         if let log { onLog?(log) }
+        if cutIn {
+            stopVoice()  // the user talks over it (headphones): it stops at once, and their words are the next turn
+            onLog?("live talk: you talked over the voice; it stopped")
+        }
         if let clip, !clip.isEmpty {
             onLog?(String(format: "live talk: heard you (%.1f s), sent", Double(clip.count / 2) / Double(LiveTalkURL.sampleRate)))
             DispatchQueue.main.async { [weak self] in
@@ -163,8 +195,10 @@ public final class LocalLiveTalk: LiveTalkSession, @unchecked Sendable {
     func tick(busy: Bool = false) {
         let t = now()
         let speaking = voiceSpeaking()
+        let cutInByVoice = speaking && voiceStaysOutOfMic()
         let (status, idle) = lock.withLock { () -> (String?, Bool) in
-            let doing = speaking ? "speaking (Esc stops it)" : turns.active ? "hearing you" : "listening"
+            let doing = cutInByVoice ? "speaking (talk to cut in)" : speaking ? "speaking (Esc stops it)"
+                : turns.active ? "hearing you" : "listening"
             var line: String?
             if doing != lastStatus { lastStatus = doing; line = doing }
             if speaking || busy { lastActivity = t }
@@ -210,9 +244,10 @@ public struct TurnDetector: Sendable {
 
     public init() {}
 
-    public mutating func feed(db: Double, seconds: Double) -> Event? {
-        let isVoiced = db > max(minDB, noiseDB + marginDB)
-        if !isVoiced && !active { noiseDB = 0.95 * noiseDB + 0.05 * db }
+    /// `bar`: a higher level speech must beat now (Freefall's voice leaking in); `learnRoom` false while it plays.
+    public mutating func feed(db: Double, seconds: Double, bar: Double? = nil, learnRoom: Bool = true) -> Event? {
+        let isVoiced = db > max(minDB, noiseDB + marginDB, bar ?? -.infinity)
+        if !isVoiced && !active && learnRoom { noiseDB = 0.95 * noiseDB + 0.05 * db }
         if !active {
             voicedRun = isVoiced ? voicedRun + seconds : 0
             peak = isVoiced ? max(peak, db) : -120
