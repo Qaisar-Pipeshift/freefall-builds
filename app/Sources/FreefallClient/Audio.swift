@@ -167,19 +167,27 @@ public final class MicStreamer: MicrophoneStreaming {
     public func start() throws {
         guard !running else { return }
         if voiceProcessing {
-            do {
-                try startEngine(voice: true)
-                echoCancelsVoice = voiceFormat != nil
-            } catch {
-                voiceProblem = "\((error as NSError).domain) \((error as NSError).code): \(error.localizedDescription)"
+            var problems: [String] = []
+            for attempt in Self.echoAttempts(chosen: deviceID, defaultInput: AudioDevices.defaultInput()) {
+                do {
+                    try startEngine(voice: true, echo: attempt)
+                    echoCancelsVoice = voiceFormat != nil && engine.inputNode.isVoiceProcessingEnabled
+                    if echoCancelsVoice { echoVia = ([attempt.rawValue] + problems.map { "after " + $0 }).joined(separator: ", ") }
+                    break
+                } catch {
+                    let ns = error as NSError
+                    problems.append("\(attempt.rawValue): \(ns.domain) \(ns.code)")
+                    freshEngine()
+                }
+            }
+            if !echoCancelsVoice {
+                if engine.isRunning { engine.inputNode.removeTap(onBus: 0); engine.stop(); freshEngine() }
+                voiceProblem = (problems.isEmpty ? "voice processing not available" : problems.joined(separator: "; "))
+                    + "; " + AudioDevices.summary(chosenInput: deviceID)
                 // The voice player on the microphone's engine kept it from
                 // starting (live talk: "Microphone unavailable", 2026-12-20).
                 // Start the microphone exactly as before; the server's voice
                 // then plays on an engine of its own.
-                if voiceFormat != nil { engine.detach(voicePlayer) }  // a node may belong to one engine only
-                engine = AVAudioEngine()
-                voiceFormat = nil
-                echoCancelsVoice = false
                 try startEngine(voice: false)
             }
         } else {
@@ -188,25 +196,53 @@ public final class MicStreamer: MicrophoneStreaming {
         voiceLock.withLock { running = true }
     }
 
-    private func startEngine(voice: Bool) throws {
+    /// Ways to turn echo cancelling on, tried in order until the Mac takes one. 2026-12-22, an M1 MacBook Pro with
+    /// a chosen microphone: the engine would not start (-10875, kAudioUnitErr_FailedInitialization) and the voice
+    /// could not be talked over. Voice processing runs an I/O unit of its own: a device set on the plain unit
+    /// before it, or a tap forcing the hardware's format on its output, can each keep it from initialising.
+    enum EchoAttempt: String, CaseIterable, Sendable {
+        /// As before: the chosen device, then voice processing; the tap in the hardware's format.
+        case asBefore = "chosen mic first"
+        /// Voice processing first, then the chosen device; the tap in voice processing's own format.
+        case processingFirst = "voice processing first"
+        /// Nothing set by hand: the Mac's own default devices (only when the chosen mic is the default one).
+        case defaults = "default devices"
+    }
+
+    static func echoAttempts(chosen: UInt32?, defaultInput: UInt32?) -> [EchoAttempt] {
+        guard let chosen else { return [.asBefore, .processingFirst] }  // nothing chosen: nothing set by hand anyway
+        return chosen == defaultInput ? EchoAttempt.allCases : [.asBefore, .processingFirst]
+    }
+
+    /// A failed attempt's engine is never reused: its voice player is detached (a node belongs to one engine only).
+    private func freshEngine() {
+        if voiceFormat != nil { engine.detach(voicePlayer) }
+        engine = AVAudioEngine()
+        voiceFormat = nil
+        echoCancelsVoice = false
+    }
+
+    private func startEngine(voice: Bool, echo: EchoAttempt? = nil) throws {
         let input = engine.inputNode
-        if var id = deviceID, let unit = input.audioUnit {
+        func setDevice() {
             // A device that vanished since Settings listed it: keep the default.
-            _ = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
-                                     &id, UInt32(MemoryLayout<UInt32>.size))
-        }
-        // Before the formats are read: voice processing changes them. A Mac that
-        // refuses it keeps the plain microphone.
-        if voiceProcessing {
-            try? input.setVoiceProcessingEnabled(true)
-            // Voice processing turns other audio down, which includes a server
-            // voice on its own engine (the fallback below): keep that to the least.
-            if input.isVoiceProcessingEnabled {
-                input.voiceProcessingOtherAudioDuckingConfiguration =
-                    AVAudioVoiceProcessingOtherAudioDuckingConfiguration(enableAdvancedDucking: false, duckingLevel: .min)
+            if var id = deviceID, let unit = input.audioUnit {
+                _ = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                         &id, UInt32(MemoryLayout<UInt32>.size))
             }
         }
-        let fmt = Self.tapFormat(hardware: input.inputFormat(forBus: 0), node: input.outputFormat(forBus: 0))
+        if echo == nil || echo == .asBefore { setDevice() }
+        // Before the formats are read: voice processing changes them.
+        if let echo {
+            try input.setVoiceProcessingEnabled(true)  // a refusal is this attempt's failure, named in the log
+            if echo == .processingFirst { setDevice() }
+            // Voice processing turns other audio down: keep that to the least.
+            input.voiceProcessingOtherAudioDuckingConfiguration =
+                AVAudioVoiceProcessingOtherAudioDuckingConfiguration(enableAdvancedDucking: false, duckingLevel: .min)
+        }
+        let own = input.outputFormat(forBus: 0)
+        let fmt = echo != nil && echo != .asBefore && own.sampleRate > 0 && own.channelCount > 0
+            ? own : Self.tapFormat(hardware: input.inputFormat(forBus: 0), node: own)
         converter = PCMConverter(from: fmt)
         input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in self?.handle(buf) }
         // Live talk: the server's voice plays through this same engine, so the
@@ -228,6 +264,8 @@ public final class MicStreamer: MicrophoneStreaming {
     /// Live talk: the server's voice plays through this engine, where echo cancelling hears it.
     public private(set) var echoCancelsVoice = false
     public private(set) var voiceProblem: String?
+    /// How echo cancelling came on (which attempt, after which refusals), for the live talk log.
+    public private(set) var echoVia: String?
     // Voice jitter buffer (see playVoice): pending under voiceLock, queued time under countLock.
     private var pendingVoice = Data()
     private var pendingRate = voiceRateDefault

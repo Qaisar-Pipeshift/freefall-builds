@@ -110,6 +110,61 @@ import Testing
         live.stop()
     }
 
+    @Test func onSpeakersTheUserCutsInBySpeakingUp() async throws {
+        // No echo cancelling and no headphones (2026-12-22: the user could not cut in on speakers at all). The voice
+        // reaches the microphone; speech well above the loudest of it is the user: the voice stops, the words go.
+        let mic = FakeLiveMic(), voice = Voice(), clock = Clock()
+        final class Clips: @unchecked Sendable { var n = 0 }
+        let clips = Clips()
+        let live = LocalLiveTalk(mic: mic, voiceSpeaking: { voice.speaking }, stopVoice: { voice.stop() }, now: { clock.t })
+        live.onClip = { _, _ in clips.n += 1 }
+        try live.start()
+        feed(live, mic, clock, 25, -60)
+        voice.speaking = true
+        feed(live, mic, clock, 50, -38)  // two seconds of its own voice from the speakers
+        #expect(voice.stops == 0)
+        feed(live, mic, clock, 25, -20)  // "no, stop, open Mail instead", close to the microphone
+        #expect(voice.stops == 1 && !voice.speaking)
+        feed(live, mic, clock, 10, -20)
+        feed(live, mic, clock, 25, -60)
+        await MainActor.run {}
+        #expect(clips.n == 1)
+        // The next reply: what was heard of the voice still sets the bar, so its first words are never the user.
+        voice.speaking = true
+        feed(live, mic, clock, 10, -38)
+        feed(live, mic, clock, 25, -60)
+        #expect(voice.stops == 1)
+        live.stop()
+    }
+
+    @Test func onSpeakersTheVoiceGrowingLouderIsNotTheUser() async throws {
+        // The reply starts soft and gets louder: until enough of it was heard, nothing counts as the user.
+        let mic = FakeLiveMic(), voice = Voice(), clock = Clock()
+        final class Clips: @unchecked Sendable { var n = 0 }
+        let clips = Clips()
+        let live = LocalLiveTalk(mic: mic, voiceSpeaking: { voice.speaking }, stopVoice: { voice.stop() }, now: { clock.t })
+        live.onClip = { _, _ in clips.n += 1 }
+        try live.start()
+        feed(live, mic, clock, 25, -60)
+        voice.speaking = true
+        feed(live, mic, clock, 12, -48)  // "okay,"
+        feed(live, mic, clock, 75, -30)  // "I'm opening Mail now", 18 dB louder
+        voice.speaking = false
+        feed(live, mic, clock, 5, -34)  // its echo dies away
+        feed(live, mic, clock, 25, -60)
+        await MainActor.run {}
+        #expect(voice.stops == 0 && clips.n == 0)
+        live.stop()
+    }
+
+    @Test func echoCancellingIsTriedInSeveralWays() {
+        // 2026-12-22: -10875 with a chosen microphone. Each way is tried until the Mac takes one; the default
+        // devices only when the chosen mic is the default one (never another microphone than the one chosen).
+        #expect(MicStreamer.echoAttempts(chosen: nil, defaultInput: 5) == [.asBefore, .processingFirst])
+        #expect(MicStreamer.echoAttempts(chosen: 5, defaultInput: 5) == [.asBefore, .processingFirst, .defaults])
+        #expect(MicStreamer.echoAttempts(chosen: 7, defaultInput: 5) == [.asBefore, .processingFirst])
+    }
+
     @Test func liveTalkPlaysTheVoiceWhereEchoCancellingHearsIt() throws {
         // On the Mac's speakers the user can talk over Freefall only if echo cancelling knows the voice: in live
         // talk a streamed voice plays on the microphone's engine (the sink), not a player of its own.

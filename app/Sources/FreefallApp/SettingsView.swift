@@ -561,7 +561,7 @@ struct SettingsView: View {
             Toggle(isOn: $state.liveTalkHeadphones) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("I use headphones")
-                    Text("Talk over Freefall's voice any time: it stops and listens. Leave off on the Mac's speakers, where Esc stops it.")
+                    Text("Talk over Freefall's voice any time: it stops and listens. Leave off on the Mac's speakers: there, speak up to cut in, or press Esc.")
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
             }

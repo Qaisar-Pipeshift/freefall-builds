@@ -68,11 +68,15 @@ public enum DiagnosticReport {
 
     /// What the user is told before copying.
     public static let contents = "Copies the app and macOS versions, mode, model name, which permissions are on, "
-        + "whether a key is saved, the last task's state, and error lines from the brain logs, for a GitHub issue. "
+        + "whether a key is saved, the last task's state, error lines from the brain logs and live talk's own lines "
+        + "(devices, levels, echo cancelling), for a GitHub issue. "
         + "No keys, no request text and nothing seen on screen."
 
     /// Lines kept from each log, newest last.
     public static let logLines = 200
+    /// Live talk's log (`LiveTalkLog`): its newest lines say which devices, levels and echo cancelling it had.
+    public static let liveTalkLog = "live-talk.log"
+    static let liveTalkLines = 60
     static let lineLimit = 300
 
     /// The report as plain text. `logs` are (file name, contents), current
@@ -97,7 +101,8 @@ public enum DiagnosticReport {
         }
         if let problem = f.lastProblem { out.append("Last problem: \(clean(problem))") }
         for log in logs {
-            let kept = safeLines(log.text, secrets: secrets, home: home)
+            let kept = safeLines(log.text, secrets: secrets, home: home,
+                                 limit: log.name == liveTalkLog ? liveTalkLines : logLines)
             out.append("")
             out.append("--- \(log.name): \(kept.lines.count) lines kept, \(kept.left) left out ---")
             out.append(contentsOf: kept.lines)
@@ -156,7 +161,9 @@ public enum DiagnosticReport {
             let kept = first.trimmingCharacters(in: .whitespaces)
             return kept.isEmpty ? head : "\(head): \(kept)"
         }
-        let prefixes = ["brain listening", "freefall ", "provider ", "push to talk:", "refused ", "Could not ",
+        // Live talk's own lines ("<time> live talk: …"): devices, levels, turns, echo cancelling. Never words heard.
+        if line.firstMatch(of: #/^\S+ live talk: /#) != nil { return line }
+        let prefixes = ["brain listening", "freefall ", "provider ", "push to talk:", "live talk:", "refused ", "Could not ",
                         "WARNING", "ERROR", "error:", "warning:"]
         if prefixes.contains(where: { line.hasPrefix($0) }) { return line }
         if line.firstMatch(of: #/^[A-Za-z_][\w.]*(Error|Exception|Warning|Exit|Interrupt)\b/#) != nil { return line }

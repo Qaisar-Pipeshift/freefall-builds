@@ -60,8 +60,8 @@ extension AppState {
             one.onLog = { m in LiveTalkLog.write(m) }  // a file the user can open (NSLog alone was out of reach)
             one.onStatus = { [weak self, weak one] line in
                 guard let self, let one, self.liveTalk === one else { return }
-                // Without echo cancelling the speakers' voice cannot be talked over: say so where the user looks.
-                self.liveTalkDetail = (mic.echoCancelsVoice || saysHeadphones || output()) ? line : line + " · speakers: Esc stops it"
+                // Without echo cancelling the user must speak up over the speakers' voice: say so where they look.
+                self.liveTalkDetail = (mic.echoCancelsVoice || saysHeadphones || output()) ? line : line + " · on speakers"
             }
             live = one
         } else if let base = liveTalkAddress, LiveTalkURL.isDuplex(base), let url = LiveTalkURL.duplexEndpoint(base) {
@@ -139,20 +139,20 @@ extension AppState {
         let canTalkOver = liveTalkHeadphones || out.isHeadphones || mic.echoCancelsVoice
         if liveTalkLocal {
             LiveTalkLog.write("live talk: output \(out.description); headphones setting \(liveTalkHeadphones ? "on" : "off"); "
-                + "talk over the voice: \(canTalkOver ? "yes" : "no (Esc stops it)")")
+                + "talk over the voice: \(canTalkOver ? "yes" : "by speaking up (no echo cancelling)")")
         }
         if liveTalkLocal && !canTalkOver {  // only where it matters: on headphones echo cancelling is not needed
             let why = mic.voiceProblem ?? "voice processing not available"
             notify(CompanionNotice(short: "Live talk: no echo cancelling",
-                                   full: "This Mac did not turn on echo cancelling (\(why)). On speakers, Esc stops Freefall's voice. Using headphones? Turn on Settings > Voice > I use headphones, and talk over it any time."),
+                                   full: "This Mac did not turn on echo cancelling (\(why)). On speakers, speak up to cut in over Freefall's voice, or press Esc. Using headphones? Turn on Settings > Voice > I use headphones, and talk over it any time."),
                    state: .error)
         }
         if liveTalkLocal {
             // Which kind of conversation this Mac gives, and why: the first thing to read when it misbehaves.
             LiveTalkLog.write(mic.echoCancelsVoice
-                ? "live talk: echo cancelling on: you can talk over Freefall's voice"
+                ? "live talk: echo cancelling on (\(mic.echoVia ?? "")): you can talk over Freefall's voice"
                 : "live talk: echo cancelling off (\(mic.voiceProblem ?? "voice processing not available")): "
-                    + "on speakers Esc stops the voice; with headphones you can talk over it")
+                    + "on speakers speak up to cut in; with headphones you can talk over it")
         }
         overlay.model.set(state: .listening)
     }

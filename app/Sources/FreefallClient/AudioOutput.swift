@@ -90,3 +90,66 @@ public enum AudioOutput {
         }
     }
 }
+
+/// The Mac's default devices, for the live talk log when echo cancelling will not start: which microphone and
+/// output, at what rate (voice processing joins the two).
+public enum AudioDevices {
+    static func property<T>(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector,
+                            scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal, _ empty: T) -> T? {
+        var address = AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
+        var value = empty
+        var size = UInt32(MemoryLayout<T>.size)
+        return AudioObjectGetPropertyData(object, &address, 0, nil, &size, &value) == noErr ? value : nil
+    }
+
+    public static func defaultInput() -> UInt32? {
+        property(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultInputDevice, AudioDeviceID(0))
+            .flatMap { $0 == 0 ? nil : $0 }
+    }
+
+    static func defaultOutput() -> UInt32? {
+        property(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice, AudioDeviceID(0))
+            .flatMap { $0 == 0 ? nil : $0 }
+    }
+
+    static func name(_ device: AudioDeviceID) -> String {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioObjectPropertyName, mScope: kAudioObjectPropertyScopeGlobal,
+                                                 mElement: kAudioObjectPropertyElementMain)
+        var cfName: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &cfName) == noErr else { return "?" }
+        return (cfName?.takeRetainedValue() as String?) ?? "?"
+    }
+
+    /// Channels the device has in `scope` (input or output).
+    static func channels(_ device: AudioDeviceID, scope: AudioObjectPropertyScope) -> Int {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreamConfiguration, mScope: scope,
+                                                 mElement: kAudioObjectPropertyElementMain)
+        var size = UInt32(0)
+        guard AudioObjectGetPropertyDataSize(device, &address, 0, nil, &size) == noErr, size > 0 else { return 0 }
+        let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<AudioBufferList>.alignment)
+        defer { raw.deallocate() }
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, raw) == noErr else { return 0 }
+        let list = UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self))
+        return list.reduce(0) { $0 + Int($1.mNumberChannels) }
+    }
+
+    static func describe(_ device: AudioDeviceID?, input: Bool) -> String {
+        guard let device else { return "none" }
+        let rate = property(device, kAudioDevicePropertyNominalSampleRate, Float64(0)) ?? 0
+        let n = channels(device, scope: input ? kAudioDevicePropertyScopeInput : kAudioDevicePropertyScopeOutput)
+        return "\(name(device)) \(Int(rate)) Hz \(n) ch"
+    }
+
+    /// "mic <name> 48000 Hz 1 ch (chosen; Mac default: <name> …), output <name> 48000 Hz 2 ch".
+    public static func summary(chosenInput: UInt32?) -> String {
+        let def = defaultInput()
+        let mic: String
+        if let chosen = chosenInput, chosen != def {
+            mic = "mic \(describe(chosen, input: true)) (chosen; Mac default: \(describe(def, input: true)))"
+        } else {
+            mic = "mic \(describe(def, input: true))" + (chosenInput == nil ? "" : " (chosen, the Mac default)")
+        }
+        return "\(mic), output \(describe(defaultOutput(), input: false))"
+    }
+}

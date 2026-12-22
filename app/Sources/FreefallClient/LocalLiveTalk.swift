@@ -41,6 +41,8 @@ public final class LocalLiveTalk: LiveTalkSession, @unchecked Sendable {
     private var voiceUntil = -Double.infinity
     /// Levels heard while the voice played through headphones (what leaks in), newest last.
     private var leak: [(t: Double, db: Double)] = []
+    /// The turn under way began over the voice (the user cut in), so the voice going on does not end it.
+    private var turnCutIn = false
     private var lastStatus = ""
     /// Diagnostics for the log every `diagEvery` s: the room and the loudest sound heard, turns detected and sent.
     private var diag = (quietest: 0.0, loudest: -120.0, turns: 0, sent: 0, since: 0.0)
@@ -111,19 +113,27 @@ public final class LocalLiveTalk: LiveTalkSession, @unchecked Sendable {
     /// Tests: wait until queued microphone work is done.
     func drain() { work.sync {} }
 
-    /// From the speakers Freefall's voice reaches the microphone as loud as the user (no echo cancelling covers it),
-    /// so while it talks, and `voiceTail` after, nothing heard is the user's turn: it heard itself, cut its own
-    /// reply off and sent the echo as "嗯。" (2026-12-21); Esc or the talk shortcut stops it. Through headphones the
-    /// user can talk over it: speech that beats what leaks in stops the voice and becomes the next turn.
+    /// Freefall's voice reaches the microphone while it talks and `voiceTail` after. Speech that beats what leaks
+    /// in by `overLeak` dB is the user talking over it: the voice stops at once and the words are the next turn.
+    /// Anything quieter is the voice itself (it once heard itself, cut its own reply off and sent the echo as "嗯。",
+    /// 2026-12-21). Esc or the talk shortcut stop it too.
     static let voiceTail: TimeInterval = 0.5
-    /// Headphones: what leaks into the microphone over this long sets the bar, and speech must beat it by this much.
+    /// Headphones (or echo cancelling): what leaks in over this long sets the bar.
     static let leakWindow: TimeInterval = 1.5
     static let overLeak = 10.0
+    /// Speakers without echo cancelling (2026-12-22: the user could not cut in on speakers at all): the voice
+    /// reaches the microphone loud, so the bar is the loudest of it over `speakerLeakWindow` (the room and the
+    /// volume stay from reply to reply), and nothing counts as the user until `speakerLearn` of it was heard. Close
+    /// to the microphone the user beats it; the speakers' echo never does.
+    static let speakerLeakWindow: TimeInterval = 30
+    static let speakerLearn: TimeInterval = 1.5
 
     /// Longer than any spoken line: a voice that seems to play for this long without a break is stuck, not
     /// speaking, and live talk listens again (it heard no one while a voice sat queued, 2026-12-21).
     static let stuckVoice: TimeInterval = 30
     private var speakingSince: TimeInterval?
+    /// The user's level and the voice's loudest leak when they last cut in (for the log).
+    private var cutInLevels = (0.0, 0.0)
 
     func process(_ chunk: Data) {
         var speaking = voiceSpeaking()
@@ -159,30 +169,39 @@ public final class LocalLiveTalk: LiveTalkSession, @unchecked Sendable {
             }
             if speaking { voiceUntil = t + Self.voiceTail }
             let voiceOn = speaking || t < voiceUntil
-            if voiceOn && !overHeadphones {
-                turns.reset()  // its own voice from the speakers: heard, never taken for the user
+            if voiceOn && !overHeadphones && turns.active && !turnCutIn {
+                // A turn under way when the voice began: from the speakers the voice would run on inside it.
+                turns.reset()
                 mark = ring.total
-                return (nil, nil, log)
             }
             var bar: Double?
             if voiceOn && !turns.active {  // only to start a turn: once the user talks over it, the voice is stopped
-                // Headphones: the user may talk over the voice. Whatever leaks in (a loud headset, a Bluetooth
-                // speaker taken for one) sets the bar: speech must beat the loudest of it by `overLeak` dB. The
-                // newest moments are left out, so the user's own first syllables never raise the bar.
+                // Whatever leaks in (a loud headset, the speakers) sets the bar: speech must beat the loudest of it
+                // by `overLeak` dB. The newest moments are left out, so the user's own first syllables never raise it.
                 leak.append((t, level))
-                leak.removeAll { t - $0.t > Self.leakWindow }
-                let heard = leak.filter { t - $0.t >= turns.startSeconds + 0.04 }.map(\.db).max()
+                let window = overHeadphones ? Self.leakWindow : Self.speakerLeakWindow
+                leak.removeAll { t - $0.t > window }
+                let heard = leak.filter { t - $0.t >= turns.startSeconds + 0.04 }
+                let enough = overHeadphones || Double(heard.count) * seconds + 1e-9 >= Self.speakerLearn
                 // Nothing measured yet (the voice just started): nothing counts as the user until it is.
-                bar = heard.map { $0 + Self.overLeak } ?? .infinity
-            } else if !voiceOn {
+                bar = enough ? heard.map(\.db).max().map { $0 + Self.overLeak } ?? .infinity : .infinity
+            } else if !voiceOn && overHeadphones {
                 leak.removeAll()
             }
             let event = turns.feed(db: level, seconds: seconds, bar: bar, learnRoom: !voiceOn)
-            if event == .started && voiceOn { cutIn = true }
+            if event == .started && voiceOn {
+                cutIn = true
+                turnCutIn = true
+                cutInLevels = (level, (bar ?? 0) - Self.overLeak)
+            }
             switch event {
             case .started:
                 // The clip starts a little before the first sound the detector was sure of.
-                if voiceOn { leak.removeAll() }
+                if voiceOn {
+                    // Speakers: what was heard of the voice stays (same room, same volume); only the user's first
+                    // syllables go.
+                    if overHeadphones { leak.removeAll() } else { leak.removeAll { t - $0.t < turns.startSeconds + 0.1 } }
+                }
                 mark = max(0, ring.total - Int((turns.startSeconds + Self.preroll) * Double(LiveTalkURL.sampleRate)))
                 lastActivity = t
                 diag.turns += 1
@@ -191,6 +210,7 @@ public final class LocalLiveTalk: LiveTalkSession, @unchecked Sendable {
                 // The sentence ended: hand it over now (one brain decides what it was). A click or a breath is not.
                 let s = ring.samples(since: mark, maxCount: LiveTalkURL.sampleRate * LiveTalk.windowSeconds)
                 mark = ring.total
+                turnCutIn = false
                 if sendable { diag.sent += 1 }
                 return (event, sendable ? PCMChunker.littleEndian(s) : nil, log)
             case nil:
@@ -199,8 +219,9 @@ public final class LocalLiveTalk: LiveTalkSession, @unchecked Sendable {
         }
         if let log { onLog?(log) }
         if cutIn {
-            stopVoice()  // the user talks over it (headphones): it stops at once, and their words are the next turn
-            onLog?("live talk: you talked over the voice; it stopped")
+            stopVoice()  // the user talks over it: it stops at once, and their words are the next turn
+            let (you, voice) = lock.withLock { cutInLevels }
+            onLog?(String(format: "live talk: you talked over the voice (you %.0f dB, its loudest %.0f dB); it stopped", you, voice))
         }
         if let clip, !clip.isEmpty {
             onLog?(String(format: "live talk: heard you (%.1f s), sent", Double(clip.count / 2) / Double(LiveTalkURL.sampleRate)))
@@ -217,7 +238,7 @@ public final class LocalLiveTalk: LiveTalkSession, @unchecked Sendable {
         let speaking = voiceSpeaking() && lock.withLock { speakingSince.map { t - $0 <= Self.stuckVoice } ?? true }
         let cutInByVoice = speaking && voiceStaysOutOfMic()
         let (status, idle) = lock.withLock { () -> (String?, Bool) in
-            let doing = cutInByVoice ? "speaking (talk to cut in)" : speaking ? "speaking (Esc stops it)"
+            let doing = cutInByVoice ? "speaking (talk to cut in)" : speaking ? "speaking (speak up to cut in, or Esc)"
                 : turns.active ? "hearing you" : "listening"
             var line: String?
             if doing != lastStatus { lastStatus = doing; line = doing }

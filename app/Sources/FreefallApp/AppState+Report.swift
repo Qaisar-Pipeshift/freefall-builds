@@ -15,6 +15,12 @@ extension AppState {
         }
     }
 
+    /// The last 32 KB of live talk's log, when there is one.
+    func liveTalkLogForReport(maxBytes: Int = 32 * 1024) -> [(name: String, text: String)] {
+        guard let data = try? Data(contentsOf: LiveTalkLog.url) else { return [] }
+        return [(DiagnosticReport.liveTalkLog, String(decoding: data.suffix(maxBytes), as: UTF8.self))]
+    }
+
     func reportFacts(now: Date = Date()) -> DiagnosticReport.Facts {
         let p = BrainLaunch.provider(named: provider)
         let key: String
@@ -46,7 +52,7 @@ extension AppState {
     /// come from a brain that used another provider.
     func diagnosticReport() -> String {
         let secrets = Array(brainKeys(BrainLaunch.everyKeyAccount(stored: savedKeyAccounts())).values)
-        return DiagnosticReport.text(reportFacts(), logs: brainLogsForReport(), secrets: secrets)
+        return DiagnosticReport.text(reportFacts(), logs: brainLogsForReport() + liveTalkLogForReport(), secrets: secrets)
     }
 
     /// "click, ax-press: stale_target": never the line's own text.
