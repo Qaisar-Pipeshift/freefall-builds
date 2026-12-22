@@ -162,10 +162,11 @@ LIVE_CONVERSE_HINT = (
 )
 # The user spoke (push to talk or live talk) while a planned task runs: the running plan gets it, not "busy".
 STEER_NOTE = (
-    'The user just said, while you work on this task: "{text}". If it changes, corrects or adds to this task, follow '
-    "it from the current screen. If it is a separate request, add it with task add \"...\" and finish this task "
-    'first: it runs right after. If they asked you to stop, write done "stopped by the user". If it is not a request '
-    "(small talk, thinking aloud), ignore it and carry on."
+    'The user just said, while you work on this task: "{text}". Their newest words lead. If they change, correct or '
+    "add to this task, follow them from the current screen: the task is now what they asked last. If it is a separate "
+    "request, do it now; if the earlier task still matters, add what is left of it with task add \"...\" so it runs "
+    'right after. A quick question: answer it with say "..." and carry on. If they asked you to stop, write done '
+    '"stopped by the user". If it is not a request (small talk, thinking aloud), ignore it and carry on.'
 )
 BACKGROUND_HINT = (
     "Mode: background. You act inside app windows while the user keeps their own pointer and keyboard focus. "

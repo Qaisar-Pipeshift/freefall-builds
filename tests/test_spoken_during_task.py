@@ -101,3 +101,18 @@ def test_a_scroll_is_not_stale_when_the_page_moved_under_it():
     assert not stale(parse_line("scroll 160 80 0 400"), planned, moved, 3.0)  # a scroll is not
     resized = _frame(0, size=(640, 480), t=3.0)
     assert stale(parse_line("scroll 160 120 0 400"), planned, resized, 3.0)  # another display still is
+
+
+def test_a_correction_becomes_the_task_the_rest_of_the_run_and_the_done_check_see():
+    """"No, open Mail instead" said during "open Slack": later prompts (and the done check) read the corrected task,
+    so finishing what the user asked last is not judged by the words it replaced."""
+    import asyncio
+
+    from test_brain import make
+
+    brain, provider, backend, _ = make(['wait 10\n', 'done "Mail is open"\n'], max_turns=3)
+    brain.steer("no, open Mail instead")
+    asyncio.run(brain.run("open Slack"))
+    assert "Then the user said: no, open Mail instead" in brain.task
+    later = provider.calls[1]["messages"][1].content
+    assert "open Slack\nThen the user said: no, open Mail instead" in later

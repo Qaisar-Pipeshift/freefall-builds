@@ -1963,6 +1963,9 @@ class Brain:
         if self._steers_unread:
             context += "".join("\n" + STEER_NOTE.format(text=t) for t in self._steers_unread)
             logged += "".join("\n" + STEER_NOTE.format(text=t) for t in self._steers_unread)
+            # The task is what they asked last: later prompts and the done check read the whole exchange, so a
+            # corrected task ("no, open Mail instead") is not judged by the words it replaced.
+            self.task += "".join(f"\nThen the user said: {t}" for t in self._steers_unread)
             self._steers_unread = []
         images = list(frames) + self.extra_images
         self.extra_images = []
@@ -2558,7 +2561,8 @@ class Brain:
             return 0.0
         answers = await self._decide(
             [dq.step_done()],
-            text=f"Task: {self.task}\nExpected effect: everything the task asks for is complete."
+            text=f"Task: {self.task}\nExpected effect: everything the task asks for is complete (where the user said more "
+                "during it, as they asked last: later words replace earlier ones)."
             + await self._app_state(frame),
             images=[frame],
         )
