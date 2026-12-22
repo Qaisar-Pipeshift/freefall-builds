@@ -157,6 +157,31 @@ import Testing
         live.stop()
     }
 
+    @Test func onSpeakersASilentStartOrAFailedTryNeverRaisesTheBar() async throws {
+        // A cloud voice still loading reads as speaking but is silence: that teaches nothing. A try below the bar
+        // is the user, not the voice: it never makes the next try harder.
+        let mic = FakeLiveMic(), voice = Voice(), clock = Clock()
+        let live = LocalLiveTalk(mic: mic, voiceSpeaking: { voice.speaking }, stopVoice: { voice.stop() }, now: { clock.t })
+        try live.start()
+        feed(live, mic, clock, 25, -60)
+        voice.speaking = true
+        feed(live, mic, clock, 50, -60)  // two seconds of loading
+        feed(live, mic, clock, 75, -30)  // then the voice, loud
+        #expect(voice.stops == 0)
+        feed(live, mic, clock, 25, -24)  // the user, not loud enough over it
+        #expect(voice.stops == 0)
+        feed(live, mic, clock, 25, -30)
+        feed(live, mic, clock, 25, -15)  // louder: that cuts in
+        #expect(voice.stops == 1)
+        live.stop()
+    }
+
+    @Test func deviceNamesLeaveTheirOwnersOut() {
+        #expect(AudioDevices.plain("Sam's AirPods Pro") == "AirPods Pro")
+        #expect(AudioDevices.plain("Sam’s Beats Flex") == "Beats Flex")
+        #expect(AudioDevices.plain("MacBook Pro Speakers") == "MacBook Pro Speakers")
+    }
+
     @Test func echoCancellingIsTriedInSeveralWays() {
         // 2026-12-22: -10875 with a chosen microphone. Each way is tried until the Mac takes one; the default
         // devices only when the chosen mic is the default one (never another microphone than the one chosen).

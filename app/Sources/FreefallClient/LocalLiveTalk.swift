@@ -40,7 +40,7 @@ public final class LocalLiveTalk: LiveTalkSession, @unchecked Sendable {
     /// Freefall's voice was heard until then (its echo lingers a moment after the audio ends).
     private var voiceUntil = -Double.infinity
     /// Levels heard while the voice played through headphones (what leaks in), newest last.
-    private var leak: [(t: Double, db: Double)] = []
+    private var leak: [(t: Double, db: Double, audible: Bool)] = []
     /// The turn under way began over the voice (the user cut in), so the voice going on does not end it.
     private var turnCutIn = false
     private var lastStatus = ""
@@ -178,19 +178,25 @@ public final class LocalLiveTalk: LiveTalkSession, @unchecked Sendable {
             if voiceOn && !turns.active {  // only to start a turn: once the user talks over it, the voice is stopped
                 // Whatever leaks in (a loud headset, the speakers) sets the bar: speech must beat the loudest of it
                 // by `overLeak` dB. The newest moments are left out, so the user's own first syllables never raise it.
-                leak.append((t, level))
                 let window = overHeadphones ? Self.leakWindow : Self.speakerLeakWindow
                 leak.removeAll { t - $0.t > window }
                 let heard = leak.filter { t - $0.t >= turns.startSeconds + 0.04 }
-                let enough = overHeadphones || Double(heard.count) * seconds + 1e-9 >= Self.speakerLearn
+                let loudest = heard.map(\.db).max()
+                // Speakers: only time the voice was audible teaches the bar (a voice still loading is silence).
+                let learned = overHeadphones || Double(heard.filter(\.audible).count) * seconds + 1e-9 >= Self.speakerLearn
+                // Speakers: the leak is the voice while it plays, up to a little over its loudest once learned. The
+                // user's own words (a try below the bar, a word in the tail) never raise the bar against them.
+                if overHeadphones || (speaking && (!learned || level <= (loudest ?? level) + 3)) {
+                    leak.append((t, level, level > turns.noiseDB + 6))
+                }
                 // Nothing measured yet (the voice just started): nothing counts as the user until it is.
-                bar = enough ? heard.map(\.db).max().map { $0 + Self.overLeak } ?? .infinity : .infinity
+                bar = learned ? loudest.map { $0 + Self.overLeak } ?? .infinity : .infinity
             } else if !voiceOn && overHeadphones {
                 leak.removeAll()
             }
             let event = turns.feed(db: level, seconds: seconds, bar: bar, learnRoom: !voiceOn)
             if event == .started && voiceOn {
-                cutIn = true
+                cutIn = speaking  // in the tail the voice has ended: nothing to stop (a new reply may have begun)
                 turnCutIn = true
                 cutInLevels = (level, (bar ?? 0) - Self.overLeak)
             }

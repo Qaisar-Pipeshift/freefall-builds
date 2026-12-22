@@ -166,6 +166,8 @@ public final class MicStreamer: MicrophoneStreaming {
 
     public func start() throws {
         guard !running else { return }
+        echoVia = nil
+        voiceProblem = nil
         if voiceProcessing {
             var problems: [String] = []
             for attempt in Self.echoAttempts(chosen: deviceID, defaultInput: AudioDevices.defaultInput()) {
@@ -216,9 +218,11 @@ public final class MicStreamer: MicrophoneStreaming {
 
     /// A failed attempt's engine is never reused: its voice player is detached (a node belongs to one engine only).
     private func freshEngine() {
-        if voiceFormat != nil { engine.detach(voicePlayer) }
-        engine = AVAudioEngine()
-        voiceFormat = nil
+        voiceLock.withLock {  // flushVoice and voiceQueued read these under it
+            if voiceFormat != nil { engine.detach(voicePlayer) }
+            engine = AVAudioEngine()
+            voiceFormat = nil
+        }
         echoCancelsVoice = false
     }
 

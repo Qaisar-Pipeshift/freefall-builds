@@ -13,7 +13,7 @@ public enum AudioOutput {
         public var name: String
         public var transport: String
         public var isHeadphones: Bool
-        public var description: String { "\(name) (\(transport)): \(isHeadphones ? "headphones" : "speakers")" }
+        public var description: String { "\(AudioDevices.plain(name)) (\(transport)): \(isHeadphones ? "headphones" : "speakers")" }
     }
 
     /// Names that are headphones whatever they are attached with: Apple Silicon Macs list the headphone jack as
@@ -102,6 +102,12 @@ public enum AudioDevices {
         return AudioObjectGetPropertyData(object, &address, 0, nil, &size, &value) == noErr ? value : nil
     }
 
+    /// A device name without its owner's name ("Sam's AirPods Pro" → "AirPods Pro"): the log goes into reports.
+    public static func plain(_ name: String) -> String {
+        guard let m = name.firstMatch(of: #/^[^'’]{1,40}['’]s\s+(.+)$/#) else { return name }
+        return String(m.1)
+    }
+
     public static func defaultInput() -> UInt32? {
         property(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultInputDevice, AudioDeviceID(0))
             .flatMap { $0 == 0 ? nil : $0 }
@@ -138,7 +144,7 @@ public enum AudioDevices {
         guard let device else { return "none" }
         let rate = property(device, kAudioDevicePropertyNominalSampleRate, Float64(0)) ?? 0
         let n = channels(device, scope: input ? kAudioDevicePropertyScopeInput : kAudioDevicePropertyScopeOutput)
-        return "\(name(device)) \(Int(rate)) Hz \(n) ch"
+        return "\(plain(name(device))) \(Int(rate)) Hz \(n) ch"
     }
 
     /// "mic <name> 48000 Hz 1 ch (chosen; Mac default: <name> …), output <name> 48000 Hz 2 ch".
