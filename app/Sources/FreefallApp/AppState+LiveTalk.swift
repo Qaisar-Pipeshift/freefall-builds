@@ -50,17 +50,18 @@ extension AppState {
             speechChanged()  // Freefall's voice on: the planner's say lines are the conversation
             // Whatever voice the session speaks with at that moment (a settings change or reconnect swaps it).
             let output = AudioOutput.Cached()  // headphones: the user can talk over the voice
+            let saysHeadphones = liveTalkHeadphones  // the user's own word for it (Settings > Voice)
             // The user can talk over the voice when it cannot reach the microphone: headphones, or echo cancelling
             // that hears it (it plays on the microphone's engine and the Mac accepted voice processing there).
             let one = LocalLiveTalk(mic: mic, voiceSpeaking: { ActiveVoice.shared.isSpeaking },
                                     stopVoice: { ActiveVoice.shared.stop() },
-                                    voiceStaysOutOfMic: { output() || (mic.echoCancelsVoice && ActiveVoice.shared.plays(through: mic)) })
+                                    voiceStaysOutOfMic: { saysHeadphones || output() || (mic.echoCancelsVoice && ActiveVoice.shared.plays(through: mic)) })
             one.isBusy = { [weak self] in self?.session?.isPlanning ?? false }  // a silent long task keeps it open
             one.onLog = { m in LiveTalkLog.write(m) }  // a file the user can open (NSLog alone was out of reach)
             one.onStatus = { [weak self, weak one] line in
                 guard let self, let one, self.liveTalk === one else { return }
                 // Without echo cancelling the speakers' voice cannot be talked over: say so where the user looks.
-                self.liveTalkDetail = mic.echoCancelsVoice ? line : line + " · no echo cancelling"
+                self.liveTalkDetail = (mic.echoCancelsVoice || saysHeadphones || output()) ? line : line + " · speakers: Esc stops it"
             }
             live = one
         } else if let base = liveTalkAddress, LiveTalkURL.isDuplex(base), let url = LiveTalkURL.duplexEndpoint(base) {
@@ -134,10 +135,16 @@ extension AppState {
             liveTalkSink = mic
             speechChanged()
         }
-        if liveTalkLocal && !mic.echoCancelsVoice {
+        let out = AudioOutput.current()
+        let canTalkOver = liveTalkHeadphones || out.isHeadphones || mic.echoCancelsVoice
+        if liveTalkLocal {
+            LiveTalkLog.write("live talk: output \(out.description); headphones setting \(liveTalkHeadphones ? "on" : "off"); "
+                + "talk over the voice: \(canTalkOver ? "yes" : "no (Esc stops it)")")
+        }
+        if liveTalkLocal && !canTalkOver {  // only where it matters: on headphones echo cancelling is not needed
             let why = mic.voiceProblem ?? "voice processing not available"
             notify(CompanionNotice(short: "Live talk: no echo cancelling",
-                                   full: "This Mac did not turn on echo cancelling (\(why)). On speakers, Esc stops Freefall's voice; with headphones you can talk over it."),
+                                   full: "This Mac did not turn on echo cancelling (\(why)). On speakers, Esc stops Freefall's voice. Using headphones? Turn on Settings > Voice > I use headphones, and talk over it any time."),
                    state: .error)
         }
         if liveTalkLocal {

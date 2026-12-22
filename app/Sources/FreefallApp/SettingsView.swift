@@ -558,6 +558,13 @@ struct SettingsView: View {
             if !state.liveTalkURL.isEmpty && state.liveTalkAddress == nil {
                 Text("Use a ws:// or wss:// address.").font(T.callout).foregroundStyle(P.ink2)
             }
+            Toggle(isOn: $state.liveTalkHeadphones) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("I use headphones")
+                    Text("Talk over Freefall's voice any time: it stops and listens. Leave off on the Mac's speakers, where Esc stops it.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
+            }
             if KeychainStore.has(account: AppState.liveTalkTokenAccount) && !liveTalkDraft.replacing {
                 LabeledContent("Token saved in Keychain") {
                     HStack(spacing: 8) {

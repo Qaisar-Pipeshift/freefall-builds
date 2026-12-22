@@ -1,3 +1,4 @@
+import CoreAudio
 import Foundation
 import Testing
 @testable import FreefallClient
@@ -146,6 +147,18 @@ import Testing
         await MainActor.run {}
         #expect(clips.n == 1)
         live.stop()
+    }
+
+    @Test func earphonesAreRecognisedByTheirKindOrTheirName() {
+        // Apple Silicon lists the headphone jack as its own built-in device ("External Headphones") with no data
+        // source: by type alone it read as speakers and the user could not talk over the voice (2026-12-22).
+        #expect(AudioOutput.isHeadphones(name: "External Headphones", transport: kAudioDeviceTransportTypeBuiltIn, jack: false))
+        #expect(!AudioOutput.isHeadphones(name: "MacBook Pro Speakers", transport: kAudioDeviceTransportTypeBuiltIn, jack: false))
+        #expect(AudioOutput.isHeadphones(name: "Built-in Output", transport: kAudioDeviceTransportTypeBuiltIn, jack: true))
+        #expect(AudioOutput.isHeadphones(name: "My AirPods Pro", transport: kAudioDeviceTransportTypeBluetooth, jack: false))
+        #expect(AudioOutput.isHeadphones(name: "USB Audio", transport: kAudioDeviceTransportTypeUSB, jack: false))
+        #expect(!AudioOutput.isHeadphones(name: "LG HDR 4K", transport: kAudioDeviceTransportTypeHDMI, jack: false))
+        #expect(AudioOutput.isHeadphones(name: "Bose QC Headphones", transport: kAudioDeviceTransportTypeAggregate, jack: false))
     }
 
     @Test func clicksBreathsAndQuietSoundsAreNotTurns() {

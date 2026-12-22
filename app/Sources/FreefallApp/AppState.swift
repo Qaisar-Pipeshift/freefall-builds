@@ -438,6 +438,9 @@ final class AppState: ObservableObject {
         }
     }
     @Published var liveTalkURL: String { didSet { defaults.set(liveTalkURL, forKey: "liveTalkURL") } }
+    /// "I use headphones": the user can always talk over Freefall's voice in live talk, whatever the output
+    /// looks like (a device not recognised as headphones kept it half duplex, 2026-12-22).
+    @Published var liveTalkHeadphones: Bool { didSet { defaults.set(liveTalkHeadphones, forKey: "liveTalkHeadphones") } }
     @Published var liveTalkActive = false
     @Published var liveTalkDetail: String?
     var liveTalk: LiveTalkSession?
@@ -743,6 +746,7 @@ final class AppState: ObservableObject {
         voiceName = d.string(forKey: "voiceName") ?? ""
         voiceRate = d.object(forKey: "voiceRate") as? Double ?? 0.5
         liveTalkOn = d.bool(forKey: "liveTalkOn")  // off unless turned on
+        liveTalkHeadphones = d.bool(forKey: "liveTalkHeadphones")
         liveTalkURL = d.string(forKey: "liveTalkURL") ?? ""
         pointerTolerance = PointerTolerance(rawValue: d.string(forKey: "pointerTolerance") ?? "") ?? .standard
         tasks = HistoryStore.load()
